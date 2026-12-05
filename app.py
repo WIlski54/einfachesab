@@ -61,11 +61,18 @@ socketio = SocketIO(
     max_http_buffer_size=2_000_000,       # Bilder der Lehrer-Ebene (max. 300 KB, base64) passen sicher hinein
 )
 
+# Mit „python app.py“ (Debug) startet der Neulader app.py bei jeder Code-Änderung neu. Passwort und „frischer Start“
+# gelten trotzdem für den ganzen Serverlauf: der erste Prozess legt beides in der Umgebung ab, die Neustarts erben es.
+# Erst ein echter Neustart (Strg+C, neu starten) erzeugt ein neues Passwort und löscht die Daten.
+_NEUSTART = os.environ.get('_AB_LAUF') == '1'
+os.environ['_AB_LAUF'] = '1'
 LEHRER_PASSWORD = os.environ.get('LEHRER_PASSWORD')
 if not LEHRER_PASSWORD:
-    LEHRER_PASSWORD = secrets.token_urlsafe(8)
-    print(f'[Hinweis] LEHRER_PASSWORD ist nicht gesetzt. '
-          f'Passwort für diese Sitzung: {LEHRER_PASSWORD}')
+    LEHRER_PASSWORD = os.environ.get('_AB_LAUF_PASSWORT') or secrets.token_urlsafe(8)
+    os.environ['_AB_LAUF_PASSWORT'] = LEHRER_PASSWORD
+    if not _NEUSTART:
+        print(f'[Hinweis] LEHRER_PASSWORD ist nicht gesetzt. '
+              f'Passwort für diese Sitzung: {LEHRER_PASSWORD}', flush=True)
 
 FELD_RE = re.compile(r'^a\d{1,2}\.[fw]\d{1,3}$')   # z. B. a3.f2 oder a4.w1
 MAX_WERT = 4000        # Zeichen pro Feld
@@ -187,7 +194,8 @@ def zaehle_aufgaben():
 
 
 init_db()
-clear_all_data()                 # DSGVO: frischer Start
+if not _NEUSTART:
+    clear_all_data()             # DSGVO: frischer Start (nicht bei jedem Neuladen im Debug-Modus)
 ANZAHL_AUFGABEN = zaehle_aufgaben()
 
 online = {}          # schueler_id -> Menge der aktiven Socket-Verbindungen
