@@ -82,9 +82,9 @@
     <strong>📥 Ergebnisse sichern</strong>
     <span class="ki-pille" id="erg-pille"></span>
   </div>
-  <p class="ki-info">Für jede Schülerin und jeden Schüler entsteht ein Ergebnisbogen (sieht aus wie das AB, mit allen Eingaben und
-     Deinen Kommentaren), dazu eine Klassenübersicht und alle Antworten als Tabelle (CSV). Die Dateien entstehen nur im
-     Arbeitsspeicher und landen in einem <b>neuen Ordner auf Deinem IServ</b> – auf dem Server bleibt nichts liegen.
+  <p class="ki-info">Für jede Schülerin und jeden Schüler entsteht <b>genau eine PDF</b>: oben eine Übersicht aller Aufgaben
+     (was ist bearbeitet?), darunter jede bearbeitete Aufgabe mit den Antworten und Deinen Kommentaren. Die Dateien entstehen
+     nur im Arbeitsspeicher und landen in einem <b>neuen Ordner auf Deinem IServ</b> – auf dem Server bleibt nichts liegen.
      Die Schüler:innen müssen dafür nichts tun.</p>
   <div class="ki-zeile">
     <button type="button" class="knopf klein voll-farbe erg-farbe" id="erg-iserv">☁️ Auf IServ speichern</button>
@@ -803,7 +803,7 @@
   document.getElementById('erg-iserv').addEventListener('click', function () {
     var b = this;
     b.disabled = true;
-    ergMeldung('Erzeuge die Ergebnisbögen und lade sie auf IServ … (das kann einige Sekunden dauern)', true);
+    ergMeldung('Erzeuge die PDFs und lade sie auf IServ … (das kann einige Sekunden dauern)', true);
     ergPost('/lehrer/ergebnisse/iserv').then(function (res) {
       if (res.ok) {
         gesichert = true;
@@ -818,7 +818,7 @@
     ev.preventDefault();                                   // erst prüfen, ob die Lehrer-Sitzung noch besteht
     ergLaden().then(function () {
       gesichert = true;
-      ergMeldung('Die ZIP-Datei wird heruntergeladen. Darin: 00_Uebersicht.html, Antworten.csv und je Person ein Ergebnisbogen.', true);
+      ergMeldung('Die ZIP-Datei wird heruntergeladen. Darin: je Schüler:in eine PDF (Pseudonym.pdf).', true);
       location.href = href;
     }, function (e) { ergFehler(e, 'Keine Antwort vom Server.'); });
   });

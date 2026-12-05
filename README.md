@@ -82,9 +82,11 @@ Auch die Matrix im Dashboard zeigt, wo jemand gerade ist (oranger Rahmen + Hinwe
 ## Ergebnisse sichern (IServ oder ZIP)
 
 „📥 Ergebnisse sichern“ im Dashboard erzeugt auf Knopfdruck (`ergebnisse.py`):
-- je Person einen **Ergebnisbogen** (HTML, sieht aus wie das AB, Eingaben in Handschrift-Optik, Schalenmodell gezeichnet,
-  Kommentare der Lehrkraft unter der Aufgabe; druckbar),
-- `00_Uebersicht.html` (Klassenübersicht: je Aufgabe ausgefüllte Felder, grün/gelb) und `Antworten.csv` (Excel-tauglich).
+- je Person **genau eine PDF** (`Pseudonym.pdf`): Kopf mit Name/Datum, Übersicht aller Aufgaben (ausgefüllte Felder,
+  grün/gelb, Kommentar ja/nein), danach jede bearbeitete Aufgabe mit Aufgabentext und den Antworten (blau eingesetzt),
+  Tabellen, Kreuzen, Schalenmodell, Bildern und den Kommentaren der Lehrkraft. Unbearbeitete Aufgaben stehen nur in der Übersicht.
+- Erzeugt mit `reportlab`; Schrift DejaVu Sans aus `fonts/` (freie Lizenz, kann H₂O, Na⁺, SO₄²⁻). Die Aufgaben liest
+  `ergebnisse.py` themenunabhängig aus dem gerenderten AB – neue ABs brauchen dafür nichts Zusätzliches.
 
 **☁️ Auf IServ speichern** legt im Zielordner einen neuen Unterordner `Titel_Datum_Uhrzeit` an, lädt alle Dateien per
 WebDAV hoch und prüft danach Namen und Größen. **⬇ Als ZIP herunterladen** geht immer, auch ohne IServ.
@@ -235,7 +237,7 @@ Umgebungsvariablen: `LEHRER_PASSWORD`, `SECRET_KEY` (fest setzen, sonst sind nac
 
 ## Stand
 
-1. Login, AB-Layout ✔  2. Antworten live im Dashboard ✔  3. Vorstellen ✔ (jetzt über die digitale Tafel)  4. Lehrerkommentare ✔  4b. Hilfe-Knopf + neues Dashboard ✔  5. Zeichnen, Stempel, Bilder ✔  6. KI-Lernhilfe (zuschaltbar) ✔  7. Aufgaben-Übersicht mit Kacheln ✔  8. Mitschauen live ✔  9. Ergebnisse sichern (IServ/ZIP) ✔
+1. Login, AB-Layout ✔  2. Antworten live im Dashboard ✔  3. Vorstellen ✔ (jetzt über die digitale Tafel)  4. Lehrerkommentare ✔  4b. Hilfe-Knopf + neues Dashboard ✔  5. Zeichnen, Stempel, Bilder ✔  6. KI-Lernhilfe (zuschaltbar) ✔  7. Aufgaben-Übersicht mit Kacheln ✔  8. Mitschauen live ✔  9. Ergebnisse sichern (IServ/ZIP, je Person eine PDF) ✔
 
 ## Offen
 

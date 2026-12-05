@@ -466,8 +466,6 @@ def iserv_status():
 
 def ergebnis_dateien():
     blatt = render_template('ab_blatt.html', **ab_kontext('', ''))
-    with open(os.path.join(BASE_DIR, 'static', 'css', 'ab.css'), encoding='utf-8') as f:
-        ab_css = f.read()
     personen = []
     with db_conn() as db:
         leute = db.execute('SELECT id, pseudonym, klasse, last_active FROM schueler').fetchall()
@@ -478,7 +476,7 @@ def ergebnis_dateien():
         personen.append({'pseudonym': s['pseudonym'], 'klasse': s['klasse'], 'last_active': s['last_active'],
                          'werte': werte, 'kommentare': kommentare})
     jetzt_dt = datetime.datetime.now(TZ)
-    dateien = erg.baue_dateien(AB_META, blatt, personen, ab_css, os.path.join(BASE_DIR, 'static'), jetzt_dt)
+    dateien = erg.baue_dateien(AB_META, blatt, personen, os.path.join(BASE_DIR, 'static'), jetzt_dt)
     ordner = erg.dateiname(f"{AB_META.get('titel', 'AB')}_{jetzt_dt:%Y-%m-%d_%H-%M}", '')
     return dateien, ordner, len(personen)
 

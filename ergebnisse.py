@@ -1,25 +1,24 @@
-"""Ergebnisse sichern – lesbare Ergebnisbögen für die Lehrkraft.
+"""Ergebnisse sichern – je Schüler:in genau eine PDF für die Lehrkraft.
 
-Am Stundenende erzeugt das Dashboard auf Knopfdruck:
-  - je Schüler:in einen Ergebnisbogen (HTML, sieht aus wie das AB, Eingaben in „Handschrift“,
-    Kommentare der Lehrkraft unter der Aufgabe),
-  - eine Klassenübersicht (HTML, wer hat wo wie viel bearbeitet),
-  - alle Antworten als Tabelle (CSV, öffnet in Excel/Numbers).
+Am Stundenende erzeugt das Dashboard auf Knopfdruck je Schüler:in eine PDF:
+  - Kopf mit Pseudonym, Datum und einer Übersicht aller Aufgaben (wie viel ausgefüllt, Kommentar ja/nein),
+  - danach jede bearbeitete Aufgabe mit Aufgabentext und den Antworten (blau eingesetzt, wie im AB),
+    Tabellen, Ankreuzfeldern, Schalenmodell, Bildern und den Kommentaren der Lehrkraft.
+    Unbearbeitete Aufgaben stehen nur als Zeile „nicht bearbeitet“ darin.
 Alles entsteht nur im Arbeitsspeicher und wird entweder als ZIP heruntergeladen oder per WebDAV
 in einen neuen Ordner auf IServ hochgeladen (danach geprüft: Dateien und Größen). Auf dem Server
 wird nichts davon gespeichert.
 
-Themenunabhängig: Die Feldreihenfolge entspricht static/js/ab.js (aN.fk = k-tes input/textarea der
-Aufgabe N ohne „vorstellen“/„Hilfe“, aN.wj = j-tes Schalenmodell).
+Themenunabhängig: Die Aufgaben werden aus dem gerenderten AB gelesen. Die Feldreihenfolge entspricht
+static/js/ab.js (aN.fk = k-tes input/textarea der Aufgabe N ohne „vorstellen“/„Hilfe“, aN.wj = j-tes Schalenmodell).
+Schrift: DejaVu Sans (fonts/, freie Lizenz) – kann Indizes und Ladungen wie H₂O, Na⁺, SO₄²⁻.
 """
 import base64
-import csv
 import datetime
 import html
 import io
 import json
 import math
-import mimetypes
 import os
 import posixpath
 import re
@@ -29,32 +28,19 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
+from html.parser import HTMLParser
 from urllib.parse import quote, unquote, urlsplit
 
 RADIEN = [50, 88, 124]
 SCHALEN = ['K', 'L', 'M']
-MAX_BILD = 600_000            # Bilder bis zu dieser Größe kommen eingebettet in die Ergebnisbögen
+MAX_BILD = 2_000_000          # größere Bilddateien kommen nicht in die PDF
+BILD_PX = 900                 # Bilder werden für die PDF auf diese Kantenlänge verkleinert (JPEG)
 
 _SEKTION_RE = re.compile(r'<section\b[^>]*\bdata-aufgabe="(\d+)"[^>]*>.*?</section>', re.S)
-_FELD_RE = re.compile(r'<textarea\b([^>]*)>.*?</textarea>|<input\b([^>]*)>|<div\b([^>]*\bdata-widget="bohr"[^>]*)>', re.S)
-_STYLE_RE = re.compile(r'<style\b[^>]*>.*?</style>', re.S)
-_IMG_SRC_RE = re.compile(r'(<img\b[^>]*?\bsrc=")(/static/[^"?#]+)(?:\?[^"]*)?(")')
-_H2_RE = re.compile(r'<h2\b[^>]*>(.*?)</h2>', re.S)
+_FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fonts')
 
 
-def _attr(attrs, name):
-    m = re.search(r'\b' + name + r'\s*=\s*"([^"]*)"', attrs or '')
-    return html.unescape(m.group(1)) if m else None
-
-
-def _hat(attrs, name):
-    return re.search(r'(?:^|\s)' + name + r'(?:\s|=|$)', attrs or '') is not None
-
-
-def _text(fragment):
-    return re.sub(r'\s+', ' ', html.unescape(re.sub(r'<[^>]+>', ' ', fragment))).strip()
-
-
+# ── Hilfen ──────────────────────────────────────────────────────────────────
 def bohr_punkte(wert):
     try:
         arr = json.loads(wert or '[]')
@@ -81,115 +67,6 @@ def bohr_text(wert):
     return ' · '.join(f'{SCHALEN[i]} {n[i]}' for i in range(3)) + f' (zusammen {sum(n)})'
 
 
-def lies_aufgaben(blatt_html):
-    """Aufgaben aus dem gerenderten AB: Nummer, Titel, HTML und die Felder in ab.js-Reihenfolge."""
-    aufgaben = []
-    for m in _SEKTION_RE.finditer(blatt_html):
-        nr, sek = m.group(1), m.group(0)
-        h2 = _H2_RE.search(sek)
-        titel = re.sub(r'^\s*\d+\s*', '', _text(h2.group(1))) if h2 else f'Aufgabe {nr}'
-        felder, f, w = [], 0, 0
-        for fm in _FELD_RE.finditer(sek):
-            ta, inp, bohr = fm.group(1), fm.group(2), fm.group(3)
-            if bohr is not None:
-                w += 1
-                kern = re.search(r'>\s*(\d+)\s*p', sek[fm.end():fm.end() + 1500])   # z. B. „17p⁺“ → 17 Elektronen
-                felder.append({'id': f'a{nr}.w{w}', 'art': 'bohr', 'ziel': int(kern.group(1)) if kern else 1})
-                continue
-            attrs = ta if ta is not None else inp
-            if _hat(attrs, 'data-vorstellen') or _hat(attrs, 'data-hilfe'):
-                continue
-            f += 1
-            art = 'text' if ta is not None else ('checkbox' if (_attr(attrs, 'type') or 'text') == 'checkbox' else 'eingabe')
-            felder.append({'id': f'a{nr}.f{f}', 'art': art})
-        aufgaben.append({'nr': nr, 'titel': titel, 'html': sek, 'felder': felder})
-    return aufgaben
-
-
-def _fuelle(sek_html, nr, werte):
-    """Eingabefelder einer Aufgabe durch die (escapten) Antworten ersetzen."""
-    zaehler = {'f': 0, 'w': 0}
-    bohr_werte = []
-
-    def ersetze(fm):
-        ta, inp, bohr = fm.group(1), fm.group(2), fm.group(3)
-        if bohr is not None:
-            zaehler['w'] += 1
-            bohr_werte.append(werte.get(f"a{nr}.w{zaehler['w']}", ''))
-            return fm.group(0)
-        attrs = ta if ta is not None else inp
-        if _hat(attrs, 'data-vorstellen') or _hat(attrs, 'data-hilfe'):
-            return fm.group(0)
-        zaehler['f'] += 1
-        wert = werte.get(f"a{nr}.f{zaehler['f']}", '')
-        klassen = html.escape(_attr(attrs, 'class') or '')
-        if ta is not None:
-            inhalt = html.escape(wert) if wert.strip() else '&nbsp;'
-            return f'<div class="{klassen} wert frei{"" if wert.strip() else " leer"}">{inhalt}</div>'
-        if (_attr(attrs, 'type') or 'text') == 'checkbox':
-            an = wert == 'true'
-            return f'<span class="kreuz{" an" if an else ""}" aria-label="{"angekreuzt" if an else "leer"}">{"✕" if an else ""}</span>'
-        inhalt = html.escape(wert) if wert.strip() else '&nbsp;'
-        return f'<span class="{klassen} wert{"" if wert.strip() else " leer"}">{inhalt}</span>'
-
-    sek_html = _FELD_RE.sub(ersetze, sek_html)
-
-    teile = iter(bohr_werte)
-
-    def kreise(_m):
-        punkte = bohr_punkte(next(teile, ''))
-        k = ''.join(
-            f'<circle class="e" r="7" cx="{150 + RADIEN[r] * math.cos(w):.1f}" cy="{150 + RADIEN[r] * math.sin(w):.1f}"/>'
-            for r, w in punkte)
-        return f'<g class="elektronen">{k}</g>'
-
-    sek_html = re.sub(r'<g class="elektronen">\s*</g>', kreise, sek_html)
-    teile2 = iter(bohr_werte)
-    sek_html = re.sub(r'<strong class="zaehler">[^<]*</strong>',
-                      lambda _m: f'<strong class="zaehler">{html.escape(bohr_text(next(teile2, "")))}</strong>', sek_html)
-    return sek_html
-
-
-def _bilder_einbetten(fragment, static_dir):
-    def ersetze(m):
-        rel = m.group(2)[len('/static/'):]
-        pfad = os.path.normpath(os.path.join(static_dir, rel))
-        if not pfad.startswith(os.path.normpath(static_dir)) or not os.path.isfile(pfad) \
-                or os.path.getsize(pfad) > MAX_BILD:
-            return m.group(1) + '' + m.group(3)
-        typ = mimetypes.guess_type(pfad)[0] or ('image/webp' if pfad.endswith('.webp') else 'application/octet-stream')
-        with open(pfad, 'rb') as f:
-            daten = base64.b64encode(f.read()).decode('ascii')
-        return f'{m.group(1)}data:{typ};base64,{daten}{m.group(3)}'
-    return _IMG_SRC_RE.sub(ersetze, fragment)
-
-
-ERGEBNIS_CSS = """
-body{background:#fff}
-.blatt{box-shadow:none;margin:0 auto}
-.aufgabe{grid-template-columns:1fr!important}
-.rand,.ki-box,.lehrer-ebene,.bohr-reset,.aufgabe button,.vorstellen-aktionen,.hilfe-aktionen{display:none!important}
-.wert{display:inline-block;min-width:3em;white-space:pre-wrap;word-break:break-word}
-.wert.leer{color:#94a3b8}
-.wert.luecke,.wert.kurz{width:auto!important;min-width:64px;white-space:nowrap}
-.wert.luecke{min-width:110px}
-.wert.frei{display:block;min-height:48px;padding:6px 8px;border:1.5px dotted var(--linie,#cbd5e1);border-radius:6px;line-height:1.45}
-table.ab td .wert{display:block}
-.kreuz{display:inline-grid;place-items:center;width:22px;height:22px;border:2px solid #64748b;border-radius:4px;
-  font:bold 16px/1 system-ui,sans-serif;color:#1d4ed8;vertical-align:middle}
-.lk-notiz{margin:8px 0 0;padding:8px 10px;border-left:4px solid #0d9488;background:#f0fdfa;border-radius:6px;font-size:14px}
-.stand{font-size:12px;color:#64748b;margin:-14px 0 18px}
-@media print{.aufgabe{break-inside:avoid}}
-"""
-
-
-def _seite(titel, css, koerper):
-    return ('<!DOCTYPE html><html lang="de"><head><meta charset="utf-8">'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f'<title>{html.escape(titel)}</title><style>{css}</style></head>'
-            f'<body class="lehrer-ansicht ergebnis">{koerper}</body></html>')
-
-
 def _zeit(iso):
     try:
         return datetime.datetime.fromisoformat(iso).strftime('%d.%m.%Y, %H:%M Uhr')
@@ -210,103 +87,560 @@ def dateiname(text, endung):
     return t[:50] + endung
 
 
-def baue_dateien(meta, blatt_html, personen, ab_css, static_dir, jetzt):
-    """personen: Liste von Dicts {pseudonym, klasse, last_active, werte{feld: wert}, kommentare[{aufgabe, text}]}.
-    Gibt ein Dict Dateiname -> Bytes zurück (Reihenfolge: Übersicht, CSV, Bögen)."""
-    aufgaben = lies_aufgaben(blatt_html)
-    stile = ''.join(_bilder_einbetten(s, static_dir) for s in _STYLE_RE.findall(blatt_html))
-    css = ab_css + ERGEBNIS_CSS
-    kopf_titel = f"{meta.get('titel', '')}"
-    stand = jetzt.strftime('%d.%m.%Y, %H:%M Uhr')
+# ── AB lesen: kleiner HTML-Baum ─────────────────────────────────────────────
+_LEER = {'input', 'img', 'br', 'hr', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'base', 'embed', 'param', 'track'}
 
-    namen, boegen = set(), []
+
+class _K:
+    __slots__ = ('tag', 'attrs', 'kinder', 'feld')
+
+    def __init__(self, tag, attrs):
+        self.tag, self.attrs, self.kinder, self.feld = tag, attrs, [], None
+
+    def klassen(self):
+        return set((self.attrs.get('class') or '').split())
+
+    def elemente(self):
+        return [k for k in self.kinder if isinstance(k, _K)]
+
+    def alle(self):
+        for k in self.kinder:
+            if isinstance(k, _K):
+                yield k
+                yield from k.alle()
+
+    def text(self):
+        return ''.join(k if isinstance(k, str) else k.text() for k in self.kinder)
+
+
+class _Baum(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.wurzel = _K('#', {})
+        self.stapel = [self.wurzel]
+
+    def handle_starttag(self, tag, attrs):
+        k = _K(tag, {a: (v if v is not None else '') for a, v in attrs})
+        self.stapel[-1].kinder.append(k)
+        if tag not in _LEER:
+            self.stapel.append(k)
+
+    def handle_startendtag(self, tag, attrs):
+        self.stapel[-1].kinder.append(_K(tag, {a: (v if v is not None else '') for a, v in attrs}))
+
+    def handle_endtag(self, tag):
+        for i in range(len(self.stapel) - 1, 0, -1):
+            if self.stapel[i].tag == tag:
+                del self.stapel[i:]
+                break
+
+    def handle_data(self, d):
+        self.stapel[-1].kinder.append(d)
+
+
+def _baum(fragment):
+    b = _Baum()
+    b.feed(fragment)
+    b.close()
+    return b.wurzel
+
+
+def lies_aufgaben(blatt_html):
+    """Aufgaben aus dem gerenderten AB: Nummer, Titel, Baum und die Felder in ab.js-Reihenfolge."""
+    aufgaben = []
+    for m in _SEKTION_RE.finditer(blatt_html):
+        nr = m.group(1)
+        wurzel = _baum(m.group(0))
+        h2 = next((k for k in wurzel.alle() if k.tag == 'h2'), None)
+        titel = re.sub(r'^\s*\d+\s*', '', re.sub(r'\s+', ' ', h2.text()).strip()) if h2 else f'Aufgabe {nr}'
+        felder, f, w = [], 0, 0
+        for k in wurzel.alle():
+            if k.tag == 'div' and k.attrs.get('data-widget') == 'bohr':
+                w += 1
+                kern = re.search(r'(\d+)\s*p', k.text())                 # z. B. „17p⁺“ → 17 Elektronen
+                k.feld = f'a{nr}.w{w}'
+                felder.append({'id': k.feld, 'art': 'bohr', 'ziel': int(kern.group(1)) if kern else 1})
+            elif k.tag in ('input', 'textarea'):
+                if 'data-vorstellen' in k.attrs or 'data-hilfe' in k.attrs:
+                    continue
+                f += 1
+                k.feld = f'a{nr}.f{f}'
+                art = 'text' if k.tag == 'textarea' else (
+                    'checkbox' if (k.attrs.get('type') or 'text').lower() in ('checkbox', 'radio') else 'eingabe')
+                felder.append({'id': k.feld, 'art': art})
+        aufgaben.append({'nr': nr, 'titel': titel or f'Aufgabe {nr}', 'baum': wurzel, 'felder': felder})
+    return aufgaben
+
+
+def stand_der_aufgabe(a, werte):
+    """('voll' | 'teil' | 'leer', Text wie „3/5 · ✕2“)."""
+    gesamt = [f for f in a['felder'] if f['art'] != 'checkbox']
+    kreuze = [f for f in a['felder'] if f['art'] == 'checkbox']
+    teile_g = [min(1.0, float(_gefuellt(f, werte.get(f['id'], '')))) for f in gesamt]
+    n_g = sum(teile_g)
+    n_k = sum(_gefuellt(f, werte.get(f['id'], '')) for f in kreuze)
+    if gesamt:
+        cls = 'voll' if n_g >= len(gesamt) - 1e-9 else ('teil' if n_g or n_k else 'leer')
+        txt = f'{sum(1 for t in teile_g if t >= 1 - 1e-9)}/{len(gesamt)} Felder' + (f' · ✕ {n_k}' if kreuze else '')
+    else:
+        cls = 'voll' if n_k else 'leer'
+        txt = f'✕ {n_k} Kreuze' if n_k else ''
+    if cls == 'leer':
+        txt = 'nicht bearbeitet'
+    return cls, txt
+
+
+# ── PDF ─────────────────────────────────────────────────────────────────────
+BLAU = '#1d4ed8'
+GRAU = '#64748b'
+HELLGRAU = '#94a3b8'
+LINIE = '#cbd5e1'
+TUERKIS = '#0f766e'
+_WEG_TAGS = {'script', 'style', 'button', 'video', 'audio', 'iframe', 'canvas', 'template', 'noscript', 'select',
+             'object', 'dialog', 'svg', 'h2'}
+_WEG_KLASSEN = {'rand', 'ki-box', 'lehrer-ebene', 'lehrer-notizen', 'bohr-reset', 'bohr-tools', 'vorstellen-aktionen',
+                'hilfe-aktionen', 'nr'}
+_INLINE = {'span', 'strong', 'b', 'em', 'i', 'u', 'sub', 'sup', 'small', 'a', 'label', 'abbr', 'code', 'mark',
+           'input', 'br', 'q', 's', 'cite', 'time', 'var', 'kbd', 'data', 'font', 'big'}
+_schriften = {}
+
+
+def _schriften_laden():
+    if _schriften:
+        return _schriften
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    from reportlab.lib.fonts import addMapping
+    for name, datei in (('DV', 'DejaVuSans.ttf'), ('DV-B', 'DejaVuSans-Bold.ttf'),
+                        ('DV-I', 'DejaVuSans-Oblique.ttf'), ('DV-BI', 'DejaVuSans-BoldOblique.ttf')):
+        if name not in pdfmetrics.getRegisteredFontNames():
+            pdfmetrics.registerFont(TTFont(name, os.path.join(_FONT_DIR, datei)))
+    for b, i, n in ((0, 0, 'DV'), (1, 0, 'DV-B'), (0, 1, 'DV-I'), (1, 1, 'DV-BI')):
+        addMapping('DV', b, i, n)
+    _schriften['zeichen'] = set(pdfmetrics.getFont('DV').face.charToGlyph)
+    return _schriften
+
+
+class _Pdf:
+    """Baut die PDF für eine Person. Bilder werden über alle Personen hinweg zwischengespeichert."""
+
+    def __init__(self, static_dir, bildcache):
+        from reportlab.lib.styles import ParagraphStyle
+        from reportlab.lib.enums import TA_CENTER
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.units import mm
+        self.zeichen = _schriften_laden()['zeichen']
+        self.static_dir = static_dir
+        self.bilder = bildcache
+        self.mm = mm
+        self.seite = A4
+        self.breite = A4[0] - 36 * mm
+        g = dict(fontName='DV', fontSize=10.5, leading=14.5, textColor='#1e293b', spaceAfter=5, splitLongWords=1)
+        self.st = {
+            'p': ParagraphStyle('p', **g),
+            'luecke': ParagraphStyle('luecke', **dict(g, leading=19)),
+            'klein': ParagraphStyle('klein', **dict(g, fontSize=8.5, leading=11, textColor=GRAU)),
+            'hinweis': ParagraphStyle('hinweis', **dict(g, fontSize=9.5, leading=13, textColor='#475569')),
+            'zelle': ParagraphStyle('zelle', **dict(g, fontSize=9.5, leading=12.5, spaceAfter=0)),
+            'zelle_m': ParagraphStyle('zelle_m', **dict(g, fontSize=9.5, leading=12.5, spaceAfter=0, alignment=TA_CENTER)),
+            'kopfzelle': ParagraphStyle('kopfzelle', **dict(g, fontName='DV-B', fontSize=9, leading=11.5, spaceAfter=0)),
+            'unterschrift': ParagraphStyle('unterschrift', **dict(g, fontSize=8.5, leading=11, alignment=TA_CENTER,
+                                                                  textColor='#475569', spaceAfter=0)),
+            'h': ParagraphStyle('h', **dict(g, fontName='DV-B', fontSize=13, leading=17, spaceBefore=10, spaceAfter=6)),
+            'h3': ParagraphStyle('h3', **dict(g, fontName='DV-B', fontSize=11, leading=14.5, spaceBefore=4)),
+            'titel': ParagraphStyle('titel', **dict(g, fontName='DV-B', fontSize=19, leading=23, spaceAfter=2)),
+            'antwort': ParagraphStyle('antwort', **dict(g, fontName='DV-I', textColor=BLAU, spaceAfter=0)),
+        }
+
+    # Text für reportlab: nur Zeichen, die die Schrift hat (Emojis fallen weg), Sonderzeichen escapen
+    def t(self, s):
+        s = ''.join(c for c in s.replace('­', '') if ord(c) in self.zeichen or c in '\n\t')
+        return html.escape(s, quote=False)
+
+    # ── inline ──
+    def antwort(self, k, werte, ort):
+        wert = werte.get(k.feld, '') if k.feld else ''
+        if k.tag == 'textarea':
+            return self.antwort_box_text(wert)
+        if (k.attrs.get('type') or 'text').lower() in ('checkbox', 'radio'):
+            return f'<font name="DV-B" color="{BLAU}" size="12">☒</font>' if wert == 'true' \
+                else f'<font color="{GRAU}" size="12">☐</font>'
+        if wert.strip():
+            return f'<u><font name="DV-I" color="{BLAU}"> {self.t(wert.strip())} </font></u>'
+        n = 6 if ort == 'zelle' or 'kurz' in k.klassen() else 10
+        return f'<font color="{HELLGRAU}">{"_" * n}</font>'
+
+    def antwort_box_text(self, wert):
+        if not wert.strip():
+            return f'<font color="{HELLGRAU}">(leer)</font>'
+        return f'<font name="DV-I" color="{BLAU}">' + self.t(wert.strip()).replace('\n', '<br/>') + '</font>'
+
+    def weg(self, k):
+        return (k.tag in _WEG_TAGS or (k.klassen() & _WEG_KLASSEN) or 'hidden' in k.attrs
+                or k.attrs.get('aria-hidden') == 'true' or 'display:none' in (k.attrs.get('style') or '').replace(' ', '')
+                or 'data-vorstellen' in k.attrs or 'data-hilfe' in k.attrs)
+
+    def inline(self, k, werte, ort):
+        if isinstance(k, str):
+            return self.t(k)
+        if self.weg(k):
+            return ''
+        if k.tag in ('input', 'textarea'):
+            return self.antwort(k, werte, ort)
+        if k.tag == 'br':
+            return '<br/>'
+        if k.tag == 'img':
+            return ''
+        innen = ''.join(self.inline(c, werte, ort) for c in k.kinder)
+        if k.tag in ('strong', 'b'):
+            return f'<b>{innen}</b>'
+        if k.tag in ('em', 'i', 'cite', 'var'):
+            return f'<i>{innen}</i>'
+        if k.tag == 'u':
+            return f'<u>{innen}</u>'
+        if k.tag == 'sub':
+            return f'<sub>{innen}</sub>'
+        if k.tag == 'sup':
+            return f'<super>{innen}</super>'
+        if k.tag == 'small':
+            return f' <font size="8.5" color="{GRAU}">{innen}</font>'
+        return innen
+
+    # ── Blöcke ──
+    def bloecke(self, knoten, werte, out, stil='p', ort='text'):
+        puffer = []
+
+        def leeren():
+            txt = ''.join(puffer).strip()
+            puffer.clear()
+            if re.sub(r'<[^>]+>|\s| ', '', txt) or '<font' in txt:
+                self.absatz(txt, stil, out)
+
+        for k in knoten.kinder:
+            if isinstance(k, str):
+                puffer.append(self.t(k))
+            elif self.weg(k):
+                continue
+            elif k.tag in _INLINE:
+                puffer.append(self.inline(k, werte, ort))
+            else:
+                leeren()
+                self.block(k, werte, out, stil, ort)
+        leeren()
+
+    def absatz(self, txt, stil, out):
+        from reportlab.platypus import Paragraph
+        try:
+            out.append(Paragraph(txt, self.st[stil]))
+        except ValueError:                                     # sollte nicht vorkommen – dann eben ohne Auszeichnung
+            out.append(Paragraph(self.t(re.sub(r'<[^>]+>', ' ', txt)), self.st[stil]))
+
+    def block(self, k, werte, out, stil, ort):
+        from reportlab.platypus import Spacer
+        from reportlab.platypus.flowables import HRFlowable
+        kl = k.klassen()
+        tag = k.tag
+        if tag in ('h1', 'h3', 'h4', 'h5', 'h6'):
+            self.absatz(f'<b>{"".join(self.inline(c, werte, ort) for c in k.kinder)}</b>', 'h3', out)
+        elif tag == 'textarea':
+            out.append(self.textbox(werte.get(k.feld, '') if k.feld else ''))
+        elif tag == 'div' and k.attrs.get('data-widget') == 'bohr':
+            out.extend(self.bohr(k, werte))
+        elif tag == 'div' and 'wortbank' in kl:
+            woerter = [re.sub(r'\s+', ' ', c.text()).strip() for c in k.elemente()]
+            woerter = [w for w in woerter if w] or [re.sub(r'\s+', ' ', k.text()).strip()]
+            out.append(self.kasten(f'<font color="{GRAU}">Wortspeicher:</font> ' + ' · '.join(self.t(w) for w in woerter),
+                                   '#f8fafc', LINIE))
+        elif tag == 'table':
+            tab = self.tabelle(k, werte)
+            if tab is not None:
+                out.append(tab)
+                out.append(Spacer(1, 6))
+        elif tag == 'figure':
+            out.extend(self.figur(k, self.breite * 0.5, 130))
+            out.append(Spacer(1, 6))
+        elif tag == 'img':
+            bild = self.bild(k.attrs.get('src', ''), self.breite * 0.5, 130)
+            if bild is not None:
+                out.append(bild)
+        elif tag == 'div' and k.elemente() and all(c.tag == 'figure' for c in k.elemente()):
+            out.append(self.figurreihe(k.elemente()))
+        elif tag in ('ul', 'ol'):
+            for i, li in enumerate((c for c in k.elemente() if c.tag == 'li'), 1):
+                txt = ''.join(self.inline(c, werte, ort) for c in li.kinder if not isinstance(c, _K) or c.tag != 'ul')
+                self.absatz(f'{i}. {txt}' if tag == 'ol' else f'• {txt}', stil, out)
+        elif tag == 'hr':
+            out.append(HRFlowable(width='100%', thickness=0.5, color=LINIE, spaceBefore=4, spaceAfter=4))
+        elif tag == 'p':
+            s = 'luecke' if 'lueckentext' in kl else ('hinweis' if kl & {'hinweis', 'satzhilfe', 'tipp'} else stil)
+            self.bloecke(k, werte, out, s, ort)
+        else:                                                   # div, section, figcaption, … : einfach hinein
+            self.bloecke(k, werte, out, stil, ort)
+
+    def kasten(self, txt, hinter, rand, links=None):
+        from reportlab.platypus import Paragraph, Table, TableStyle
+        t = Table([[Paragraph(txt, self.st['zelle'])]], colWidths=[self.breite])
+        stil = [('BACKGROUND', (0, 0), (-1, -1), hinter), ('LEFTPADDING', (0, 0), (-1, -1), 8),
+                ('RIGHTPADDING', (0, 0), (-1, -1), 8), ('TOPPADDING', (0, 0), (-1, -1), 5),
+                ('BOTTOMPADDING', (0, 0), (-1, -1), 6)]
+        stil.append(('LINEBEFORE', (0, 0), (0, -1), 3, links) if links else ('BOX', (0, 0), (-1, -1), 0.6, rand))
+        t.setStyle(TableStyle(stil))
+        t.spaceAfter = 6
+        return t
+
+    def textbox(self, wert):
+        from reportlab.platypus import Paragraph, Table, TableStyle
+        t = Table([[Paragraph(self.antwort_box_text(wert), self.st['zelle'])]], colWidths=[self.breite],
+                  rowHeights=None if wert.strip() else [34])
+        t.setStyle(TableStyle([('BOX', (0, 0), (-1, -1), 0.8, LINIE), ('LEFTPADDING', (0, 0), (-1, -1), 8),
+                               ('RIGHTPADDING', (0, 0), (-1, -1), 8), ('TOPPADDING', (0, 0), (-1, -1), 6),
+                               ('BOTTOMPADDING', (0, 0), (-1, -1), 7), ('VALIGN', (0, 0), (-1, -1), 'TOP')]))
+        t.spaceAfter = 6
+        return t
+
+    def tabelle(self, k, werte):
+        from reportlab.pdfbase.pdfmetrics import stringWidth
+        from reportlab.platypus import Table, TableStyle
+        zeilen = [tr for tr in k.alle() if tr.tag == 'tr']
+        if not zeilen:
+            return None
+        daten, spans, kopf, mitte, natur, mindest = [], [], set(), [], {}, {}
+        for r, tr in enumerate(zeilen):
+            zeile, c = [], 0
+            for zelle in (z for z in tr.elemente() if z.tag in ('td', 'th')):
+                if self.weg(zelle):
+                    continue
+                inhalt = []
+                stil = 'kopfzelle' if zelle.tag == 'th' else ('zelle_m' if 'mitte' in zelle.klassen() else 'zelle')
+                self.bloecke(zelle, werte, inhalt, stil, 'zelle')
+                if zelle.tag == 'th':
+                    kopf.add(r)
+                try:
+                    breit = max(1, min(6, int(zelle.attrs.get('colspan') or 1)))
+                except ValueError:
+                    breit = 1
+                zeile.append(inhalt or '')
+                if 'mitte' in zelle.klassen():
+                    mitte.append((c, r))
+                # natürliche Breite (für die Spaltenaufteilung)
+                roh = re.sub(r'\s+', ' ', zelle.text()).strip()
+                for f in zelle.alle():
+                    if f.tag in ('input', 'textarea') and f.feld:
+                        roh += ' ' + (werte.get(f.feld, '') or '______')[:40]
+                if breit == 1:
+                    schrift, gr = ('DV-B', 9) if zelle.tag == 'th' else ('DV', 9.5)
+                    wort = max((stringWidth(w, schrift, gr) for w in roh.split()), default=0) + 14
+                    natur[c] = max(natur.get(c, 0), min(stringWidth(roh, schrift, gr) + 14, 220), 34)
+                    mindest[c] = max(mindest.get(c, 0), min(wort, 160))
+                else:
+                    spans.append(('SPAN', (c, r), (c + breit - 1, r)))
+                zeile.extend([''] * (breit - 1))
+                c += breit
+            daten.append(zeile)
+        n = max(len(z) for z in daten)
+        for z in daten:
+            z.extend([''] * (n - len(z)))
+        nat = [max(natur.get(i, 60), mindest.get(i, 0)) for i in range(n)]
+        mind = [min(mindest.get(i, 34), nat[i]) for i in range(n)]
+        summe = sum(nat) or 1
+        if summe <= self.breite:
+            breiten = [w + (self.breite - summe) * w / summe for w in nat]
+        else:                                    # zu breit: jede Spalte behält ihr längstes Wort, der Rest wird geteilt
+            rest = max(0, self.breite - sum(mind))
+            ueber = sum(w - m for w, m in zip(nat, mind)) or 1
+            breiten = [m + rest * (w - m) / ueber for w, m in zip(nat, mind)]
+            if sum(breiten) > self.breite:
+                breiten = [b * self.breite / sum(breiten) for b in breiten]
+        t = Table(daten, colWidths=breiten, repeatRows=1 if 0 in kopf else 0)
+        stil = [('GRID', (0, 0), (-1, -1), 0.5, LINIE), ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
+                ('LEFTPADDING', (0, 0), (-1, -1), 5), ('RIGHTPADDING', (0, 0), (-1, -1), 5),
+                ('TOPPADDING', (0, 0), (-1, -1), 4), ('BOTTOMPADDING', (0, 0), (-1, -1), 5)] + spans
+        for r in kopf:
+            stil.append(('BACKGROUND', (0, r), (-1, r), '#f1f5f9'))
+        for c, r in mitte:
+            stil.append(('ALIGN', (c, r), (c, r), 'CENTER'))
+        t.setStyle(TableStyle(stil))
+        return t
+
+    def bild(self, src, max_b, max_h):
+        from PIL import Image as PILImage
+        from reportlab.platypus import Image
+        pfad_url = src.split('?')[0].split('#')[0]
+        if not pfad_url.startswith('/static/'):
+            return None
+        if pfad_url not in self.bilder:
+            pfad = os.path.normpath(os.path.join(self.static_dir, pfad_url[len('/static/'):]))
+            eintrag = None
+            if pfad.startswith(os.path.normpath(self.static_dir) + os.sep) and os.path.isfile(pfad) \
+                    and os.path.getsize(pfad) <= MAX_BILD:
+                try:
+                    with PILImage.open(pfad) as im:
+                        im.thumbnail((BILD_PX, BILD_PX))
+                        if im.mode in ('RGBA', 'LA', 'P'):
+                            im = im.convert('RGBA')
+                            weiss = PILImage.new('RGB', im.size, 'white')
+                            weiss.paste(im, mask=im.split()[-1])
+                            im = weiss
+                        else:
+                            im = im.convert('RGB')
+                        puffer = io.BytesIO()
+                        im.save(puffer, 'JPEG', quality=82)
+                        eintrag = (puffer.getvalue(), im.size)
+                except Exception:                              # kaputtes oder unbekanntes Bild: weglassen
+                    eintrag = None
+            self.bilder[pfad_url] = eintrag
+        eintrag = self.bilder[pfad_url]
+        if not eintrag:
+            return None
+        daten, (w, h) = eintrag
+        f = min(max_b / w, max_h / h)
+        bild = Image(io.BytesIO(daten), width=w * f, height=h * f)
+        bild.hAlign = 'LEFT'
+        return bild
+
+    def figur(self, k, max_b, max_h):
+        teile = []
+        img = next((c for c in k.alle() if c.tag == 'img'), None)
+        if img is not None:
+            b = self.bild(img.attrs.get('src', ''), max_b, max_h)
+            if b is not None:
+                b.hAlign = 'CENTER'
+                teile.append(b)
+        cap = next((c for c in k.alle() if c.tag == 'figcaption'), None)
+        if cap is not None:
+            self.absatz(''.join(self.inline(c, {}, 'text') for c in cap.kinder), 'unterschrift', teile)
+        return teile
+
+    def figurreihe(self, figuren):
+        from reportlab.platypus import Table, TableStyle
+        n = len(figuren)
+        b = self.breite / n
+        zellen = [self.figur(f, b - 10, 110) for f in figuren]
+        t = Table([zellen], colWidths=[b] * n)
+        t.setStyle(TableStyle([('VALIGN', (0, 0), (-1, -1), 'TOP'), ('ALIGN', (0, 0), (-1, -1), 'CENTER')]))
+        t.spaceAfter = 6
+        return t
+
+    def bohr(self, k, werte):
+        from reportlab.graphics.shapes import Circle, Drawing, String
+        from reportlab.platypus import Paragraph
+        wert = werte.get(k.feld, '') if k.feld else ''
+        groesse = 165.0
+        s = groesse / 300
+        d = Drawing(groesse, groesse)
+        for r in RADIEN:
+            d.add(Circle(150 * s, 150 * s, r * s, strokeColor=LINIE, strokeWidth=1.2, fillColor=None))
+        d.add(Circle(150 * s, 150 * s, 22 * s, strokeColor='#b45309', fillColor='#fde68a', strokeWidth=1))
+        kern = re.search(r'(\d+)\s*p\S*', k.text())
+        if kern:
+            d.add(String(150 * s, 150 * s - 3, self.t(kern.group(0)), fontName='DV-B', fontSize=7.5,
+                         textAnchor='middle', fillColor='#1e293b'))
+        for r, w in bohr_punkte(wert):
+            # SVG-y zeigt nach unten, PDF-y nach oben
+            d.add(Circle((150 + RADIEN[r] * math.cos(w)) * s, (150 - RADIEN[r] * math.sin(w)) * s, 7 * s,
+                         fillColor=BLAU, strokeColor='white', strokeWidth=0.6))
+        d.hAlign = 'LEFT'
+        txt = (f'Gesetzte Elektronen: <font name="DV-I" color="{BLAU}">{self.t(bohr_text(wert))}</font>'
+               if bohr_punkte(wert) else f'<font color="{HELLGRAU}">Noch keine Elektronen gesetzt.</font>')
+        return [d, Paragraph(txt, self.st['p'])]
+
+    # ── ganze Datei ──
+    def datei(self, meta, aufgaben, p, jetzt):
+        from reportlab.platypus import KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+        mm = self.mm
+        werte = p['werte']
+        titel = meta.get('titel', '')
+        stand = jetzt.strftime('%d.%m.%Y, %H:%M Uhr')
+        fuss = f"{p['pseudonym']} · {titel} · gesichert am {stand}"
+
+        def seitenfuss(canvas, doc):
+            canvas.saveState()
+            canvas.setFont('DV', 7.5)
+            canvas.setFillColor(GRAU)
+            canvas.drawString(18 * mm, 10 * mm, ''.join(c for c in fuss if ord(c) in self.zeichen))
+            canvas.drawRightString(self.seite[0] - 18 * mm, 10 * mm, f'Seite {doc.page}')
+            canvas.restoreState()
+
+        out = [Paragraph(self.t(meta.get('schule', '')), self.st['klein']),
+               Paragraph(self.t(titel), self.st['titel']),
+               Paragraph(self.t(' · '.join(x for x in (meta.get('fach', ''), meta.get('klasse', ''), 'Ergebnis') if x)),
+                         self.st['hinweis'])]
+        info = [f'Name: <font name="DV-I" color="{BLAU}">{self.t(p["pseudonym"])}</font>']
+        if p.get('klasse'):
+            info.append(f'Klasse: <font name="DV-I" color="{BLAU}">{self.t(p["klasse"])}</font>')
+        info.append(f'Datum: {jetzt:%d.%m.%Y}')
+        if _zeit(p.get('last_active')):
+            info.append(f'zuletzt aktiv: {self.t(_zeit(p.get("last_active")))}')
+        out.append(self.kasten('  ·  '.join(info), '#f8fafc', LINIE))
+
+        # Übersicht
+        kommentare = {}
+        for k in p.get('kommentare', []):
+            if k.get('text'):
+                kommentare.setdefault(str(k.get('aufgabe')), []).append(k['text'])
+        zeilen = [[Paragraph('Nr', self.st['kopfzelle']), Paragraph('Aufgabe', self.st['kopfzelle']),
+                   Paragraph('Bearbeitet', self.st['kopfzelle']), Paragraph('Kommentar', self.st['kopfzelle'])]]
+        farben = []
+        staende = {}
+        for i, a in enumerate(aufgaben, 1):
+            cls, txt = stand_der_aufgabe(a, werte)
+            staende[a['nr']] = cls
+            zeilen.append([Paragraph(a['nr'], self.st['zelle_m']), Paragraph(self.t(a['titel']), self.st['zelle']),
+                           Paragraph(self.t(txt), self.st['zelle']),
+                           Paragraph('ja' if a['nr'] in kommentare else '', self.st['zelle_m'])])
+            farben.append(('BACKGROUND', (2, i), (2, i),
+                           {'voll': '#dcfce7', 'teil': '#fef9c3'}.get(cls, '#ffffff')))
+            if cls == 'leer':
+                farben.append(('TEXTCOLOR', (0, i), (-1, i), HELLGRAU))
+        t = Table(zeilen, colWidths=[11 * mm, self.breite - 74 * mm, 35 * mm, 28 * mm], repeatRows=1)
+        t.setStyle(TableStyle([('GRID', (0, 0), (-1, -1), 0.5, LINIE), ('BACKGROUND', (0, 0), (-1, 0), '#f1f5f9'),
+                               ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'), ('TOPPADDING', (0, 0), (-1, -1), 3),
+                               ('BOTTOMPADDING', (0, 0), (-1, -1), 4)] + farben))
+        out += [Spacer(1, 4), Paragraph('Übersicht', self.st['h']), t, Spacer(1, 8)]
+
+        # Aufgaben
+        # Aufgaben: nur bearbeitete (oder kommentierte) – die übrigen stehen in der Übersicht als „nicht bearbeitet“
+        gezeigt = 0
+        for a in aufgaben:
+            if staende[a['nr']] == 'leer' and a['nr'] not in kommentare:
+                continue
+            gezeigt += 1
+            kopf = Paragraph(f'<font color="{TUERKIS}">{a["nr"]}</font>\u00a0\u00a0{self.t(a["titel"])}', self.st['h'])
+            teile = []
+            if staende[a['nr']] == 'leer':
+                self.absatz(f'<font color="{HELLGRAU}">Nicht bearbeitet.</font>', 'p', teile)
+            else:
+                self.bloecke(a['baum'], werte, teile)
+            for text in kommentare.get(a['nr'], []):
+                teile.append(self.kasten('<b>Kommentar der Lehrkraft:</b> ' + self.t(text).replace('\n', '<br/>'),
+                                         '#f0fdfa', LINIE, links=TUERKIS))
+            out.append(KeepTogether([kopf] + teile))      # passt die Aufgabe auf eine Seite, wird sie nicht zerteilt
+        if not gezeigt:
+            self.absatz(f'<font color="{GRAU}">Noch keine Aufgabe bearbeitet.</font>', 'p', out)
+
+        puffer = io.BytesIO()
+        doc = SimpleDocTemplate(puffer, pagesize=self.seite, leftMargin=18 * mm, rightMargin=18 * mm,
+                                topMargin=16 * mm, bottomMargin=18 * mm,
+                                title=f"{p['pseudonym']} – {titel}", author=meta.get('schule', ''),
+                                subject='Ergebnis', creator='Einfaches digitales AB')
+        doc.build(out, onFirstPage=seitenfuss, onLaterPages=seitenfuss)
+        return puffer.getvalue()
+
+
+def baue_dateien(meta, blatt_html, personen, static_dir, jetzt):
+    """personen: Liste von Dicts {pseudonym, klasse, last_active, werte{feld: wert}, kommentare[{aufgabe, text}]}.
+    Gibt ein Dict Dateiname -> Bytes zurück: je Person genau eine PDF, nach Pseudonym sortiert."""
+    aufgaben = lies_aufgaben(blatt_html)
+    bildcache = {}
+    dateien, namen = {}, set()
     for p in sorted(personen, key=lambda x: (x['pseudonym'] or '').lower()):
-        name = dateiname(f"{p['pseudonym']}_{p.get('klasse') or ''}".rstrip('_'), '.html')
+        name = dateiname(f"{p['pseudonym']}_{p.get('klasse') or ''}".rstrip('_'), '.pdf')
         n = 2
         while name.lower() in namen:
-            name = dateiname(f"{p['pseudonym']}_{p.get('klasse') or ''}_{n}", '.html')
+            name = dateiname(f"{p['pseudonym']}_{p.get('klasse') or ''}_{n}", '.pdf')
             n += 1
         namen.add(name.lower())
-        boegen.append((name, p))
-
-    # ── Klassenübersicht ──
-    mit_klasse = any(p.get('klasse') for _n, p in boegen)        # die Vorlage fragt die Klasse nicht ab
-    zeilen = []
-    for name, p in boegen:
-        zellen = []
-        for a in aufgaben:
-            gesamt = [f for f in a['felder'] if f['art'] != 'checkbox']
-            kreuze = [f for f in a['felder'] if f['art'] == 'checkbox']
-            teile_g = [min(1.0, float(_gefuellt(f, p['werte'].get(f['id'], '')))) for f in gesamt]
-            n_g = sum(teile_g)
-            n_k = sum(_gefuellt(f, p['werte'].get(f['id'], '')) for f in kreuze)
-            if gesamt:
-                cls = 'voll' if n_g >= len(gesamt) - 1e-9 else ('teil' if n_g or n_k else 'leer')
-                txt = f'{sum(1 for t in teile_g if t >= 1 - 1e-9)}/{len(gesamt)}' + (f' · ✕{n_k}' if kreuze else '')
-            else:
-                cls = 'voll' if n_k else 'leer'
-                txt = f'✕ {n_k}' if n_k else '–'
-            zellen.append(f'<td class="{cls}">{html.escape(txt)}</td>')
-        zeilen.append(f'<tr><th><a href="{quote(name)}">{html.escape(p["pseudonym"])}</a></th>'
-                      + (f'<td class="kl">{html.escape(p.get("klasse") or "")}</td>' if mit_klasse else '') + f'{"".join(zellen)}'
-                      f'<td class="kl">{html.escape(_zeit(p.get("last_active")))}</td></tr>')
-    kopfzellen = ''.join(f'<th title="{html.escape(a["titel"])}">{a["nr"]}<small>{html.escape(a["titel"][:30])}</small></th>'
-                         for a in aufgaben)
-    ueb_css = """body{font:15px/1.4 system-ui,-apple-system,"Segoe UI",sans-serif;color:#1e293b;margin:24px}
-h1{margin:0 0 4px;font-size:22px}p{margin:0 0 16px;color:#475569}
-table{border-collapse:collapse;width:100%}th,td{border:1px solid #e2e8f0;padding:7px 8px;text-align:center}
-thead th{background:#f1f5f9;font-size:13px;vertical-align:bottom}thead th small{display:block;font-weight:400;color:#64748b}
-tbody th{text-align:left}tbody th a{color:#1e3a5f}td.kl{font-size:13px;color:#475569;white-space:nowrap}
-td.voll{background:#dcfce7;color:#166534;font-weight:600}td.teil{background:#fef9c3;color:#854d0e}td.leer{color:#94a3b8}
-.legende{margin-top:12px;font-size:13px;color:#64748b}"""
-    uebersicht = _seite(
-        f'Übersicht – {kopf_titel}', ueb_css,
-        f'<h1>{html.escape(kopf_titel)} – Klassenübersicht</h1>'
-        f'<p>{html.escape(meta.get("schule", ""))} · {html.escape(meta.get("fach", ""))} · {html.escape(meta.get("klasse", ""))}'
-        f' · gesichert am {stand} · {len(boegen)} Schüler:innen</p>'
-        f'<table><thead><tr><th>Pseudonym</th>{"<th>Klasse</th>" if mit_klasse else ""}{kopfzellen}<th>zuletzt aktiv</th></tr></thead>'
-        f'<tbody>{"".join(zeilen) or "<tr><td colspan=99>Niemand angemeldet.</td></tr>"}</tbody></table>'
-        '<p class="legende">Zahl = ausgefüllte Felder / alle Felder der Aufgabe (Schalenmodell: fertig bei so vielen Elektronen wie Protonen) · ✕ = gesetzte Kreuze · '
-        'grün = alles ausgefüllt · gelb = angefangen. Der Name führt zum Ergebnisbogen (Datei im selben Ordner).</p>')
-
-    # ── CSV (Semikolon + BOM, damit Excel Umlaute richtig zeigt) ──
-    puffer = io.StringIO()
-    w = csv.writer(puffer, delimiter=';', lineterminator='\r\n')
-    w.writerow(['Pseudonym', 'Klasse', 'Aufgabe', 'Titel', 'Feld', 'Antwort'])
-    for _name, p in boegen:
-        for a in aufgaben:
-            for f in a['felder']:
-                wert = p['werte'].get(f['id'], '')
-                if f['art'] == 'checkbox':
-                    wert = 'x' if wert == 'true' else ''
-                elif f['art'] == 'bohr':
-                    wert = bohr_text(wert) if bohr_punkte(wert) else ''
-                w.writerow([p['pseudonym'], p.get('klasse') or '', a['nr'], a['titel'], f['id'], wert])
-
-    dateien = {'00_Uebersicht.html': uebersicht.encode('utf-8'),
-               'Antworten.csv': ('﻿' + puffer.getvalue()).encode('utf-8')}
-
-    # ── Ergebnisbögen ──
-    for name, p in boegen:
-        teile = []
-        for a in aufgaben:
-            sek = _fuelle(a['html'], a['nr'], p['werte'])
-            notizen = ''.join(f'<div class="lk-notiz">💬 Kommentar der Lehrkraft: {html.escape(k["text"])}</div>'
-                              for k in p.get('kommentare', []) if str(k.get('aufgabe')) == a['nr'] and k.get('text'))
-            if notizen:
-                sek = sek[:-len('</section>')] + f'<div class="lk-notizen-export" style="grid-column:1/-1">{notizen}</div></section>'
-            teile.append(_bilder_einbetten(sek, static_dir))
-        koerper = (
-            '<main class="blatt"><header class="kopf"><div>'
-            f'<div class="schule">{html.escape(meta.get("schule", ""))}</div><h1>{html.escape(kopf_titel)}</h1>'
-            f'<div class="fach">{html.escape(meta.get("fach", ""))} · {html.escape(meta.get("klasse", ""))} · Ergebnis</div>'
-            '</div></header>'
-            f'<div class="personalien"><div class="pers">Name: <span class="schrift">{html.escape(p["pseudonym"])}</span></div>'
-            + (f'<div class="pers">Klasse: <span class="schrift">{html.escape(p["klasse"])}</span></div>' if p.get('klasse') else '') +
-            f'<div class="pers">Datum: <span class="schrift">{jetzt.strftime("%d.%m.%Y")}</span></div></div>'
-            f'<p class="stand">Stand: {stand} · zuletzt aktiv: {html.escape(_zeit(p.get("last_active")))}</p>'
-            + ''.join(teile) + '</main>')
-        dateien[name] = _seite(f'{p["pseudonym"]} – {kopf_titel}', css + stile, koerper).encode('utf-8')
+        dateien[name] = _Pdf(static_dir, bildcache).datei(meta, aufgaben, p, jetzt)
     return dateien
 
 
@@ -316,7 +650,6 @@ def als_zip(dateien):
         for name, daten in dateien.items():
             z.writestr(name, daten)
     return puffer.getvalue()
-
 
 # ── IServ (WebDAV) ──────────────────────────────────────────────────────────
 class IServFehler(Exception):
@@ -452,7 +785,7 @@ class IServ:
         else:
             raise IServFehler('Es konnte kein neuer Ordner angelegt werden.')
         for dname, daten in dateien.items():
-            typ = 'text/csv; charset=utf-8' if dname.endswith('.csv') else 'text/html; charset=utf-8'
+            typ = {'.pdf': 'application/pdf', '.csv': 'text/csv; charset=utf-8'}.get(posixpath.splitext(dname)[1].lower(), 'text/html; charset=utf-8')
             status, _ = self._anfrage('PUT', self._adresse(name, dname), daten,
                                       {'Content-Type': typ, 'If-None-Match': '*'})
             if status not in (200, 201, 204):

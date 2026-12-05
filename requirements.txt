@@ -4,3 +4,5 @@ simple-websocket>=1.0
 python-dotenv>=1.0
 gunicorn>=22.0
 tzdata
+reportlab>=4.0
+pillow>=10.0
