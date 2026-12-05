@@ -772,10 +772,22 @@
     var p = document.getElementById('erg-panel'), auf = p.hidden;
     p.hidden = !auf;
     document.getElementById('erg-knopf').setAttribute('aria-expanded', auf ? 'true' : 'false');
-    if (auf) { ergMeldung(''); ergLaden().then(function (d) { zugangAuf(!d.eingerichtet); }, function (e) { ergFehler(e, 'Keine Antwort vom Server.'); }); }
+    if (auf) {
+      ergMeldung('');
+      ergLaden().then(function (d) {
+        zugangAuf(!d.eingerichtet);
+        if (!d.eingerichtet && d.url && d.benutzer) {                 // Vorgabe da: nur noch das Passwort fehlt
+          ergMeldung('Adresse, Anmeldename und Ordner sind schon eingetragen – bitte nur Dein IServ-Passwort eingeben und „Testen & übernehmen“ antippen (oder Enter).', true);
+          document.getElementById('erg-passwort').focus();
+        }
+      }, function (e) { ergFehler(e, 'Keine Antwort vom Server.'); });
+    }
   });
   document.getElementById('erg-zugang-knopf').addEventListener('click', function () {
     zugangAuf(document.getElementById('erg-zugang').hidden);
+  });
+  document.getElementById('erg-passwort').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') { e.preventDefault(); document.getElementById('erg-zugang-speichern').click(); }
   });
   document.getElementById('erg-zugang-speichern').addEventListener('click', function () {
     var b = this;

@@ -96,6 +96,8 @@ nicht gesichert wurde.
 IServ-Zugang: entweder als Umgebungsvariablen (`ISERV_WEBDAV_URL` = `https://<iserv-adresse>/webdav`,
 `ISERV_WEBDAV_USERNAME`, `ISERV_WEBDAV_PASSWORD`, optional `ISERV_ERGEBNIS_PATH`, Standard `Files/Ergebnisse_AB`)
 oder im Dashboard unter „IServ-Zugang …“ (wird geprüft und liegt nur im Arbeitsspeicher, nach einem Neustart weg).
+Adresse, Anmeldename und Ordner lassen sich in `app.py` unter `ISERV_VORGABE` fest eintragen – dann steht im
+Dashboard alles schon im Formular und die Lehrkraft tippt nur noch ihr Passwort ein (das Passwort nie in den Code).
 Nur `https://` (Ausnahme für Tests: `http://localhost`).
 
 ## Datenmodell

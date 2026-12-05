@@ -438,15 +438,18 @@ def lehrer_alle_loeschen():
 
 
 # ── Ergebnisse sichern (ZIP oder IServ) ─────────────────────────────────────
-# Ein Knopf im Dashboard erzeugt Ergebnisbögen (HTML), Klassenübersicht und CSV – nur im Arbeitsspeicher –
-# und lädt sie in einen neuen Ordner auf IServ (WebDAV) oder bietet sie als ZIP an. Der IServ-Zugang kommt
-# aus der Umgebung (ISERV_WEBDAV_URL, ISERV_WEBDAV_USERNAME, ISERV_WEBDAV_PASSWORD, ISERV_ERGEBNIS_PATH)
-# oder wird im Dashboard eingegeben; dann liegt er nur im Arbeitsspeicher und ist nach einem Neustart weg.
+# Ein Knopf im Dashboard erzeugt je Schüler:in eine PDF – nur im Arbeitsspeicher – und lädt sie in einen
+# neuen Ordner auf IServ (WebDAV) oder bietet sie als ZIP an. Der IServ-Zugang kommt aus der Umgebung
+# (ISERV_WEBDAV_URL, ISERV_WEBDAV_USERNAME, ISERV_WEBDAV_PASSWORD, ISERV_ERGEBNIS_PATH) oder wird im Dashboard
+# eingegeben; dann liegt er nur im Arbeitsspeicher und ist nach einem Neustart weg.
+# Vorgabe fürs Dashboard-Formular (Adresse, Anmeldename, Ordner – NIE das Passwort, das tippt die Lehrkraft ein).
+# Umgebungsvariablen haben Vorrang. Ordner = WebDAV-Pfad: aus „…/iserv/file/-/Files/X“ wird „Files/X“.
+ISERV_VORGABE = {'url': '', 'benutzer': '', 'pfad': ''}
 ISERV_ZUGANG = {
-    'url': os.environ.get('ISERV_WEBDAV_URL', '').strip(),
-    'benutzer': os.environ.get('ISERV_WEBDAV_USERNAME', '').strip(),
+    'url': os.environ.get('ISERV_WEBDAV_URL', '').strip() or ISERV_VORGABE['url'],
+    'benutzer': os.environ.get('ISERV_WEBDAV_USERNAME', '').strip() or ISERV_VORGABE['benutzer'],
     'passwort': os.environ.get('ISERV_WEBDAV_PASSWORD', ''),
-    'pfad': os.environ.get('ISERV_ERGEBNIS_PATH', '').strip() or 'Files/Ergebnisse_AB',
+    'pfad': os.environ.get('ISERV_ERGEBNIS_PATH', '').strip() or ISERV_VORGABE['pfad'] or 'Files/Ergebnisse_AB',
     'quelle': 'server' if os.environ.get('ISERV_WEBDAV_URL') and os.environ.get('ISERV_WEBDAV_PASSWORD') else None,
 }
 
