@@ -1,0 +1,71 @@
+/* =====================================================================
+   Aufgaben-Übersicht (nur Schüleransicht) – Kacheln mit Fortschritt,
+   Nummernleiste, immer nur EINE Aufgabe sichtbar. Gehört zu js/uebersicht.js.
+   Für Finger (iPad) ausgelegt: Tippflächen ≥ 44 px, kein Hover-„Hängen“.
+   ===================================================================== */
+.ue-ueb{margin:6px 0 12px;padding:14px;border-radius:18px;background:linear-gradient(135deg,#0f2b46,#1f4e79);color:#fff}
+.ue-kopf{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;margin:0 2px 12px}
+.ue-kopf h3{margin:0;font-size:17px}
+.ue-kopf .ges{display:flex;align-items:center;gap:10px;font-size:13px;font-weight:600}
+.ue-kopf .ges i{display:block;width:120px;height:8px;border-radius:99px;background:rgba(255,255,255,.2);overflow:hidden}
+.ue-kopf .ges i b{display:block;height:100%;width:0;background:#facc15;border-radius:inherit;transition:width .4s}
+.ue-kacheln{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:9px}
+.ue-kachel{position:relative;min-width:0;display:flex;align-items:center;gap:10px;padding:10px 11px;border-radius:13px;cursor:pointer;text-align:left;
+  font-family:inherit;color:#fff;background:rgba(255,255,255,.09);border:1.5px solid rgba(255,255,255,.14);
+  transition:background .2s,transform .15s,border-color .2s;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+@media (hover:hover){.ue-kachel:hover{background:rgba(255,255,255,.17);transform:translateY(-1px)}}
+.ue-kachel:focus-visible{outline:3px solid #facc15;outline-offset:2px}
+.ue-kachel.fertig{background:rgba(34,197,94,.24);border-color:rgba(134,239,172,.55)}
+.ue-kachel.aktiv{border-color:#facc15;background:rgba(250,204,21,.16);box-shadow:0 0 0 3px rgba(250,204,21,.25)}
+.ue-kachel .r{position:relative;width:38px;height:38px;flex:none}
+.ue-kachel .r svg{position:absolute;inset:0;transform:rotate(-90deg)}
+.ue-kachel .r .ring{transition:stroke-dashoffset .5s,stroke .3s}
+.ue-kachel .r b{position:absolute;inset:0;display:grid;place-items:center;font-size:15px;font-weight:800}
+.ue-kachel.fertig .r b{font-size:0}
+.ue-kachel.fertig .r b::after{content:"✓";font-size:18px;color:#86efac}
+.ue-kachel .t{min-width:0;font-size:13px;font-weight:600;line-height:1.25}
+.ue-kachel .t .tt{hyphens:auto;-webkit-hyphens:auto;overflow-wrap:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.ue-kachel .t small{display:block;font-weight:500;opacity:.72;margin-top:2px}
+.ue-kachel .marken{position:absolute;top:-7px;right:-5px;display:flex;gap:2px}
+.ue-kachel .marken span{display:grid;place-items:center;min-width:22px;height:22px;padding:0 3px;border-radius:99px;font-size:12px;
+  background:#fff;color:#1e293b;box-shadow:0 2px 6px rgba(0,0,0,.25)}
+.ue-tipp{margin:10px 2px 0;font-size:12.5px;opacity:.78}
+.ue-navi{position:sticky;top:52px;z-index:50;display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin:0 0 12px;padding:7px;
+  border-radius:99px;background:rgba(255,255,255,.9);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);
+  border:1px solid #e2e8f0;box-shadow:0 6px 18px rgba(15,23,42,.08)}
+.ue-navi button{min-width:36px;height:36px;border-radius:99px;display:grid;place-items:center;padding:0 7px;border:0;cursor:pointer;
+  font-family:inherit;font-weight:700;font-size:14px;background:#f1f5f9;color:#334155;transition:background .2s,color .2s;
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.ue-navi button.teil{background:#fff3c4;color:#7a5a00}
+.ue-navi button.fertig{background:#16a34a;color:#fff}
+.ue-navi button.aktiv{outline:3px solid #1e3a5f;outline-offset:1px}
+.ue-panel[hidden]{display:none}
+.ue-panel{animation:ue-rein .25s ease}
+@keyframes ue-rein{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+.ue-panel>.aufgabe{border-top:0;padding-top:6px}
+.ue-weiter{display:flex;justify-content:space-between;gap:10px;margin:2px 0 8px;padding-top:12px;border-top:1px dashed #d5dee8}
+.ue-weiter button{border:0;cursor:pointer;border-radius:99px;padding:10px 18px;font-family:inherit;font-weight:700;font-size:15px;
+  touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.ue-weiter .zur{background:#eef2f7;color:#1e3a5f}
+.ue-weiter .vor{margin-left:auto;background:#1e3a5f;color:#fff;box-shadow:0 3px 0 #0f2540}
+.ue-weiter .vor:active{transform:translateY(2px);box-shadow:0 1px 0 #0f2540}
+
+/* Finger-Bedienung (iPad) */
+table.ab td.mitte{touch-action:manipulation}
+@media (pointer:coarse){
+  .ue-weiter button{min-height:48px;padding:12px 20px}
+  table.ab td.mitte input[type=checkbox]{width:30px;height:30px}
+  table.ab td.mitte:has(input[type=checkbox]){cursor:pointer;padding:8px}
+}
+@media (pointer:coarse) and (min-width:641px){.ue-navi button{min-width:44px;height:44px;font-size:15px}}
+@media (max-width:640px){
+  .ue-ueb{padding:12px 10px}
+  .ue-kacheln{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
+  .ue-kachel{padding:9px 8px;gap:8px}
+  .ue-kachel .r{width:32px;height:32px}
+  .ue-kopf .ges i{width:70px}
+  .ue-navi{gap:4px;padding:6px;border-radius:18px}
+  .ue-navi button{min-width:30px;height:30px;padding:0 4px;font-size:13px}
+}
+@media (prefers-reduced-motion:reduce){.ue-panel{animation:none}}
+@media print{.ue-ueb,.ue-navi,.ue-weiter{display:none}.ue-panel[hidden]{display:block}}

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ ab.titel }}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/ab.css', v=v) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/uebersicht.css', v=v) }}">
 </head>
 <body class="schueler-ansicht">
 
@@ -38,5 +39,7 @@
 {% set tafel_ohne_socketio = true %}{% include "_tafel.html" %}
 <script>window.AB_ICH = { id: {{ schueler_id|tojson }}, name: {{ pseudonym|tojson }} };</script>
 <script src="{{ url_for('static', filename='js/tafel_schueler.js', v=v) }}"></script>
+{# Aufgaben-Übersicht: Kacheln + Nummernleiste, immer nur eine Aufgabe sichtbar (abschalten: <div data-uebersicht="aus"> im AB) #}
+<script src="{{ url_for('static', filename='js/uebersicht.js', v=v) }}"></script>
 </body>
 </html>

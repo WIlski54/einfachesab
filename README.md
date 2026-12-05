@@ -47,6 +47,25 @@ python app.py               # http://localhost:5000
 | `static/js/ab.js` (KI-Teil) | KI-Box je Aufgabe (Verlauf, Frage-Formular), nur sichtbar bei Hilfe-Status `ki` |
 | `static/css/ab.css` | Papier-Look (Blau = Schüler, Türkis = Lehrer) |
 
+## Aufgaben-Übersicht (Schüleransicht)
+
+Viele Aufgaben untereinander schrecken ab. Deshalb zeigt die Schüleransicht oben eine **Kachel-Übersicht** und darunter
+immer nur **eine** Aufgabe (`static/js/uebersicht.js` + `static/css/uebersicht.css`, eingebunden in `templates/ab.html`).
+
+- **Kacheln:** je Aufgabe Nummer im Fortschrittsring, kurzer Titel (aus dem `<h2>`), Typ („Tabelle“, „Lückentext“, „Freitext“,
+  „Schalenmodell“ …) und Zähler „3/5“; grün mit ✓, wenn alles ausgefüllt ist (Schalenmodell: so viele Elektronen wie Protonen
+  im Kern). Marken ✋ 🙋 💬 zeigen Vorstellen, Hilfe und Lehrerkommentar. Oben ein Gesamtbalken „x von y Feldern“.
+- **Nummernleiste** (klebt beim Scrollen oben): grau = offen, gelb = angefangen, grün = fertig, Rahmen = gerade offen.
+- **Weiter/Zurück** unter jeder Aufgabe. Die zuletzt geöffnete Aufgabe merkt sich das Gerät (localStorage).
+- Inhalt **vor** der ersten Aufgabe (Einleitung, Film) bleibt immer sichtbar.
+- **Zusatz-Kachel** für einen Block, der keine Aufgabe ist (z. B. ein Labor): `data-kachel="Labor" data-kachel-icon="🧪"
+  data-kachel-info="5 Versuche"` an das Element setzen; „besucht“ zählt, sobald darin ein Knopf angetippt wurde.
+- **Abschalten:** `data-uebersicht="aus"` an ein Element im AB (z. B. die erste Aufgabe). Bei weniger als 3 Kacheln bleibt
+  das AB automatisch klassisch untereinander.
+- Lehreransicht (Detail, Tafel) und Druck zeigen weiterhin alle Aufgaben. Hinweise (`zeigeToast`) springen automatisch in die
+  richtige Aufgabe.
+- iPad: Tippflächen ≥ 44 px, Ankreuzzellen ganz antippbar, kein Hover-„Hängen“.
+
 ## Datenmodell
 
 - `antworten(schueler_id, feld, wert)` – aktueller Stand jedes Feldes
@@ -186,7 +205,7 @@ Umgebungsvariablen: `LEHRER_PASSWORD`, `SECRET_KEY` (fest setzen, sonst sind nac
 
 ## Stand
 
-1. Login, AB-Layout ✔  2. Antworten live im Dashboard ✔  3. Vorstellen ✔ (jetzt über die digitale Tafel)  4. Lehrerkommentare ✔  4b. Hilfe-Knopf + neues Dashboard ✔  5. Zeichnen, Stempel, Bilder ✔  6. KI-Lernhilfe (zuschaltbar) ✔
+1. Login, AB-Layout ✔  2. Antworten live im Dashboard ✔  3. Vorstellen ✔ (jetzt über die digitale Tafel)  4. Lehrerkommentare ✔  4b. Hilfe-Knopf + neues Dashboard ✔  5. Zeichnen, Stempel, Bilder ✔  6. KI-Lernhilfe (zuschaltbar) ✔  7. Aufgaben-Übersicht mit Kacheln ✔
 
 ## Offen
 

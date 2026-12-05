@@ -13,6 +13,10 @@
   - Freitext:    <textarea class="eingabe freitext"></textarea>
   - Schalenmodell: <div class="bohr-wrap" data-widget="bohr"> ... (siehe Aufgabe 4)
   - Rand rechts mit "Möchte ich vorstellen" und "Ich brauche Hilfe": {{ rand() }}
+  - Aufgaben-Übersicht (automatisch, js/uebersicht.js): Schüler sehen oben Kacheln mit Fortschritt und
+    darunter immer nur EINE Aufgabe. Alles vor der ersten Aufgabe (Einleitung, Film-Karte) bleibt sichtbar.
+    Zusätzliche Kachel (z. B. Labor/Modellwelt-Startkarte): data-kachel="Titel" data-kachel-icon="🧪"
+    data-kachel-info="kurzer Untertitel" am Element. Abschalten: <div data-uebersicht="aus"></div>.
 #}
 {% macro rand() %}
 <div class="rand">
