@@ -48,8 +48,48 @@
     if (!f) { return; }
     if (f.art === 'checkbox') { f.el.checked = (wert === 'true'); }
     else if (f.art === 'bohr') { f.set(wert); }
-    else { f.el.value = wert; }
+    else { f.el.value = wert; passeAn(f.el); }
   }
+
+  // ---------- Lange Eintragungen ganz sichtbar ----------
+  // Passt der Text nicht ins Feld, wird die Schrift kleiner (bis 12 px). Reicht das nicht, wird eine Lücke
+  // im Fließtext breiter (in Tabellen bleibt die Spaltenbreite). Ausgeblendete Felder (andere Aufgabe) werden
+  // beim Einblenden nachgemessen (resize-Ereignis aus uebersicht.js).
+  var messCtx = null;
+  function passeAn(el) {
+    if (!el || el.tagName !== 'INPUT' || el.type !== 'text') { return; }
+    if (!el.hasAttribute('data-grund')) {
+      el.setAttribute('data-grund', parseFloat(getComputedStyle(el).fontSize) || 19);
+      el.setAttribute('data-breite', el.style.width || '');
+    }
+    var basis = parseFloat(el.getAttribute('data-grund'));
+    el.style.fontSize = '';
+    el.style.width = el.getAttribute('data-breite');
+    if (!el.value || !el.offsetWidth) { return; }
+    var cs = getComputedStyle(el);
+    var innen = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 3;
+    if (innen <= 0) { return; }
+    messCtx = messCtx || document.createElement('canvas').getContext('2d');
+    messCtx.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + basis + 'px ' + cs.fontFamily;
+    var w = messCtx.measureText(el.value).width;
+    if (w <= innen) { return; }
+    var groesse = Math.max(12, Math.floor(basis * innen / w * 10) / 10);
+    el.style.fontSize = groesse + 'px';
+    var noetig = w * groesse / basis;
+    if (noetig > innen && !el.closest('td')) {
+      el.style.width = Math.ceil(el.offsetWidth + noetig - innen + 4) + 'px';
+    }
+  }
+  var anpassTimer = null;
+  function passeAlleAn() {
+    clearTimeout(anpassTimer);
+    anpassTimer = setTimeout(function () {
+      Object.keys(felder).forEach(function (id) { if (felder[id].art === 'text') { passeAn(felder[id].el); } });
+    }, 60);
+  }
+  window.addEventListener('resize', passeAlleAn);
+  window.addEventListener('load', passeAlleAn);
+  if (document.fonts && document.fonts.ready) { document.fonts.ready.then(passeAlleAn); }
 
   // ---------- Speichern (Schüler) ----------
   function zeigeStatus() {
@@ -570,6 +610,7 @@
           e.setAttribute('autocapitalize', 'off');
           e.setAttribute('spellcheck', 'false');
         }
+        if (art === 'text') { e.addEventListener('input', function () { passeAn(e); }); }
         if (MODUS === 'schueler') {
           e.addEventListener(art === 'checkbox' ? 'change' : 'input', function () { aenderung(id); });
         } else {
