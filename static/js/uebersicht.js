@@ -16,13 +16,18 @@
    Alles VOR der ersten Kachel (Einleitung, Film-Startkarte …) bleibt immer sichtbar.
    Abschalten: irgendwo im AB <div data-uebersicht="aus"></div>. Unter 3 Kacheln: aus.
 
-   Die Felder bleiben im Dokument (nur ausgeblendet): Speichern, Feld-IDs, Tafel,
-   Dashboard und Lehreransicht (dort ist alles offen) bleiben unverändert.
+   Die Felder bleiben im Dokument (nur ausgeblendet): Speichern, Feld-IDs, Tafel und Dashboard
+   bleiben unverändert.
+
+   Lehreransicht (Detail einer Person, window.AB_MITSCHAUEN = true): dieselben Kacheln zeigen den
+   Fortschritt dieser Person; 📍 markiert, wo sie gerade ist. schueler_detail.html steuert das über
+   window.UE (zeige, index, hier, aktiv, el) und läuft beim „Mitschauen“ automatisch mit.
    ===================================================================== */
 (function () {
   'use strict';
   function start() {
-    if (!document.body.classList.contains('schueler-ansicht')) { return; }
+    var LEHRER = !document.body.classList.contains('schueler-ansicht');
+    if (LEHRER && !window.AB_MITSCHAUEN) { return; }
     if (document.querySelector('[data-uebersicht="aus"]')) { return; }
     var ziele = [].slice.call(document.querySelectorAll('section.aufgabe[data-aufgabe], [data-kachel]'));
     if (ziele.length < 3) { return; }
@@ -30,7 +35,7 @@
     var ich = (window.AB_ICH && window.AB_ICH.id) || 'x';
     var pfad = location.pathname.replace(/[^a-z0-9]/gi, '');
     var KEY_AKTIV = 'ue-aktiv-' + pfad + '-' + ich, KEY_BESUCHT = 'ue-besucht-' + pfad + '-' + ich + '-';
-    function merke(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* privat/gesperrt */ } }
+    function merke(k, v) { if (LEHRER) { return; } try { localStorage.setItem(k, v); } catch (e) { /* privat/gesperrt */ } }
     function lies(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
     function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 
@@ -80,9 +85,12 @@
 
     var U = 2 * Math.PI * 16;
     var ueb = document.createElement('div'); ueb.className = 'ue-ueb';
-    ueb.innerHTML = '<div class="ue-kopf"><h3>Deine Aufgaben auf einen Blick</h3>' +
+    var NAME = esc(window.AB_NAME || 'die Person');
+    ueb.innerHTML = '<div class="ue-kopf"><h3>' + (LEHRER ? 'Fortschritt von ' + NAME : 'Deine Aufgaben auf einen Blick') + '</h3>' +
       '<span class="ges"><i><b></b></i><span class="gz"></span></span></div><div class="ue-kacheln"></div>' +
-      '<p class="ue-tipp">Tippe eine Kachel an. Grün mit ✓ = fertig · gelber Ring = angefangen · gelber Rahmen = hier bist du gerade.</p>';
+      '<p class="ue-tipp">' + (LEHRER
+        ? '📍 = hier ist ' + NAME + ' gerade · Grün mit ✓ = fertig · gelber Ring = angefangen. Eine Kachel antippen = selbst ansehen (Mitschauen pausiert).'
+        : 'Tippe eine Kachel an. Grün mit ✓ = fertig · gelber Ring = angefangen · gelber Rahmen = hier bist du gerade.') + '</p>';
     var navi = document.createElement('nav'); navi.className = 'ue-navi'; navi.setAttribute('aria-label', 'Aufgaben');
     ziele[0].parentNode.insertBefore(ueb, ziele[0]);
     ueb.parentNode.insertBefore(navi, ueb.nextSibling);
@@ -106,13 +114,14 @@
       ueb.querySelector('.ue-kacheln').appendChild(k);
       var n = document.createElement('button'); n.type = 'button'; n.textContent = I.nr; n.title = I.name + ': ' + I.titel;
       navi.appendChild(n);
-      k.addEventListener('click', function () { zeige(i, true); });
-      n.addEventListener('click', function () { zeige(i, true); });
-      var zur = w.querySelector('.zur'); if (zur) { zur.addEventListener('click', function () { zeige(i - 1, true); }); }
+      k.addEventListener('click', function () { manuell(); zeige(i, true); });
+      n.addEventListener('click', function () { manuell(); zeige(i, true); });
+      var zur = w.querySelector('.zur'); if (zur) { zur.addEventListener('click', function () { manuell(); zeige(i - 1, true); }); }
       w.querySelector('.vor').addEventListener('click', function () {
+        manuell();
         if (nachher) { zeige(i + 1, true); } else { ueb.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
       });
-      if (I.extra) {
+      if (I.extra && !LEHRER) {
         el.addEventListener('click', function (e) {
           if (e.target.closest && e.target.closest('button, a, [role=button]')) { merke(I.key, '1'); setTimeout(aktualisiere, 50); }
         });
@@ -120,7 +129,10 @@
       return { el: el, panel: panel, k: k, n: n, I: I, einh: I.extra ? [] : einheiten(el) };
     });
 
+    function manuell() { window.dispatchEvent(new Event('ue-manuell')); }   // Lehreransicht: Mitschauen pausieren
+    var aktivI = -1, besuchtL = {};
     function zeige(i, scroll) {
+      aktivI = i;
       P.forEach(function (p, j) {
         p.panel.hidden = j !== i;
         p.k.classList.toggle('aktiv', j === i); p.n.classList.toggle('aktiv', j === i);
@@ -143,7 +155,7 @@
       var sn = 0, sm = 0;
       P.forEach(function (p) {
         var ring = p.k.querySelector('.ring'), q = 0, ok = false, teil = false;
-        if (p.I.extra) { ok = lies(p.I.key) === '1'; q = ok ? 1 : 0; }
+        if (p.I.extra) { ok = LEHRER ? !!besuchtL[p.I.titel] : lies(p.I.key) === '1'; q = ok ? 1 : 0; }
         else {
           var n = p.einh.reduce(function (a, f) { return a + Number(f()); }, 0), m = p.einh.length;
           sn += n; sm += m; q = m ? n / m : 0; ok = m > 0 && n >= m - 1e-9; teil = n > 0 && !ok;
@@ -154,7 +166,7 @@
         var m2 = [], v = p.el.querySelector('[data-vorstellen]'), h = p.el.querySelector('[data-hilfe]'), no = p.el.querySelector('.lehrer-notizen');
         if (v && v.checked) { m2.push('<span title="Möchte ich vorstellen">✋</span>'); }
         if (h && h.checked) { m2.push('<span title="Ich brauche Hilfe">🙋</span>'); }
-        if (no && no.children.length) { m2.push('<span title="Kommentar der Lehrkraft">💬</span>'); }
+        if (no && no.querySelector('.lehrer-notiz')) { m2.push('<span title="Kommentar der Lehrkraft">💬</span>'); }
         var mk = p.k.querySelector('.marken'), html = m2.join('');
         if (mk.innerHTML !== html) { mk.innerHTML = html; }
       });
@@ -168,6 +180,7 @@
 
     // Ganze Ankreuz-Zelle antippbar (Finger treffen das kleine Kästchen oft nicht)
     document.addEventListener('click', function (e) {
+      if (LEHRER) { return; }
       var td = e.target.closest && e.target.closest('table.ab td.mitte');
       if (!td || e.target.tagName === 'INPUT' || e.target.closest('label')) { return; }
       var cb = td.querySelectorAll('input[type=checkbox]');
@@ -187,7 +200,28 @@
       return orig.apply(this, arguments);
     };
 
-    var s = parseInt(lies(KEY_AKTIV), 10);
+    // Schnittstelle für die Lehreransicht (Mitschauen)
+    function index(ziel) {
+      if (!ziel) { return -1; }
+      for (var j = 0; j < P.length; j++) {
+        if (ziel === 'a' + P[j].I.nr && !P[j].I.extra) { return j; }
+        if (P[j].I.extra && ziel === 'k:' + P[j].I.titel.slice(0, 40)) { return j; }
+      }
+      return -1;
+    }
+    window.UE = {
+      zeige: zeige, index: index,
+      aktiv: function () { return aktivI; },
+      el: function (j) { return P[j] ? P[j].el : null; },
+      ueb: ueb,
+      hier: function (ziel) {                              // 📍 an Kachel und Nummer, wo die Person gerade ist
+        var j = index(ziel);
+        if (j >= 0 && P[j].I.extra && !besuchtL[P[j].I.titel]) { besuchtL[P[j].I.titel] = true; aktualisiere(); }
+        P.forEach(function (p, x) { p.k.classList.toggle('hier', x === j); p.n.classList.toggle('hier', x === j); });
+      }
+    };
+
+    var hm = /^#aufgabe-(\d+)$/.exec(location.hash || ''), s = LEHRER ? (hm ? index('a' + hm[1]) : 0) : parseInt(lies(KEY_AKTIV), 10);
     zeige(isFinite(s) && s >= 0 && s < P.length ? s : 0, false);
     aktualisiere();
     window.addEventListener('load', aktualisiere);

@@ -35,6 +35,7 @@
     <a class="knopf hell" href="{{ url_for('tafel_rueckblick') }}" target="tafel-rueckblick" title="Rückblick auf die Tafel dieser Stunde">📋 Rückblick</a>
     <a class="knopf hell" href="{{ url_for('tafel_beamer') }}" target="tafel-beamer" title="Zuschauer-Ansicht für den Beamer">🖥️ Beamer</a>
     <button class="knopf hell" type="button" id="ki-knopf" aria-expanded="false" aria-controls="ki-panel">🤖 KI</button>
+    <button class="knopf hell" type="button" id="erg-knopf" aria-expanded="false" aria-controls="erg-panel" title="Alle Ergebnisse auf IServ speichern oder als ZIP herunterladen">📥 Ergebnisse sichern</button>
     <button class="knopf hell" type="button" id="alle-loeschen">Sitzung beenden &amp; Daten löschen</button>
     <a class="knopf hell" href="{{ url_for('lehrer_logout') }}">Abmelden</a>
   </div>
@@ -76,6 +77,39 @@
   <div class="ki-meldung" id="ki-meldung" role="status"></div>
 </section>
 
+<section class="ki-panel erg-panel" id="erg-panel" hidden>
+  <div class="ki-zeile">
+    <strong>📥 Ergebnisse sichern</strong>
+    <span class="ki-pille" id="erg-pille"></span>
+  </div>
+  <p class="ki-info">Für jede Schülerin und jeden Schüler entsteht ein Ergebnisbogen (sieht aus wie das AB, mit allen Eingaben und
+     Deinen Kommentaren), dazu eine Klassenübersicht und alle Antworten als Tabelle (CSV). Die Dateien entstehen nur im
+     Arbeitsspeicher und landen in einem <b>neuen Ordner auf Deinem IServ</b> – auf dem Server bleibt nichts liegen.
+     Die Schüler:innen müssen dafür nichts tun.</p>
+  <div class="ki-zeile">
+    <button type="button" class="knopf klein voll-farbe erg-farbe" id="erg-iserv">☁️ Auf IServ speichern</button>
+    <a class="knopf klein" id="erg-zip" href="{{ url_for('lehrer_ergebnisse_zip') }}" download>⬇ Als ZIP herunterladen</a>
+    <button type="button" class="knopf klein" id="erg-zugang-knopf" aria-expanded="false">IServ-Zugang …</button>
+  </div>
+  <div class="ki-meldung" id="erg-meldung" role="status"></div>
+  <div class="ki-zeile ki-form" id="erg-zugang" hidden>
+    <label class="breit">IServ-Adresse für WebDAV
+      <input id="erg-url" type="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://eure-schule.de/webdav">
+    </label>
+    <label>IServ-Benutzername
+      <input id="erg-benutzer" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="vorname.nachname">
+    </label>
+    <label>IServ-Passwort (nur im Arbeitsspeicher)
+      <input id="erg-passwort" type="password" autocomplete="current-password">
+    </label>
+    <label>Zielordner
+      <input id="erg-pfad" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Files/Ergebnisse_AB">
+    </label>
+    <button type="button" class="knopf klein voll-farbe erg-farbe" id="erg-zugang-speichern">Testen &amp; übernehmen</button>
+    <button type="button" class="knopf klein" id="erg-zugang-weg">Zugang entfernen</button>
+  </div>
+</section>
+
 <div class="dash-grid">
   <!-- Links: Warteschlange – hier wird gehandelt -->
   <aside class="queue">
@@ -108,6 +142,8 @@
       <span><i class="m ok">●</i> bearbeitet</span>
       <span><i class="m">–</i> leer</span>
       <span>😶 = online, aber ruhig</span>
+      <span><i class="m hier">📍</i> hier ist jemand gerade</span>
+      <span>💤 = nicht im AB (andere App / Bildschirm aus)</span>
       {% if auto_stunden %}<span>🗑 Daten werden {{ auto_stunden|int if auto_stunden == auto_stunden|int else auto_stunden }} h nach der letzten Aktivität automatisch gelöscht</span>{% endif %}
     </div>
   </main>
@@ -465,6 +501,7 @@
     }
     if (!sym.length) { sym.push(bearbeitet ? '●' : '–'); cls += bearbeitet ? ' ok' : ' nix'; }
     if (bearbeitet) { tip.push('bearbeitet'); }
+    if (s.online && s.ort && s.ort.sichtbar && s.ort.ziel === 'a' + nr) { cls += ' hier'; tip.push('📍 gerade hier'); }
     return { sym: sym.join(''), cls: cls, tip: s.pseudonym + ' · Aufgabe ' + nr + (tip.length ? ': ' + tip.join(', ') : ': leer') };
   }
 
@@ -523,13 +560,25 @@
       });
 
       var tdZ = el('td', 'sp-zeit klein');
-      tdZ.setAttribute('data-aktiv', s.last_active || '');
-      tdZ.setAttribute('data-online', s.online ? '1' : '');
-      tdZ.textContent = aktivText(s.online, min);
+      var zeit = el('span', '', aktivText(s.online, min));
+      zeit.setAttribute('data-aktiv', s.last_active || '');
+      zeit.setAttribute('data-online', s.online ? '1' : '');
+      tdZ.appendChild(zeit);
+      var ot = ortKurz(s);
+      if (ot) { tdZ.appendChild(el('span', 'ort' + (s.ort.sichtbar ? '' : ' weg'), ot)); }
       row.appendChild(tdZ);
       body.appendChild(row);
     });
     document.getElementById('leer').style.display = alle.length ? 'none' : 'block';
+  }
+
+  // Wo ist die Person gerade? (kommt live vom Gerät, siehe „Mitschauen“)
+  function ortKurz(s) {
+    if (!s.online || !s.ort) { return ''; }
+    if (!s.ort.sichtbar) { return '💤 nicht im AB'; }
+    var z = s.ort.ziel || '';
+    return /^a\d+$/.test(z) ? '📍 Aufgabe ' + z.slice(1) : z.indexOf('k:') === 0 ? '📍 ' + z.slice(2)
+         : z.indexOf('x:') === 0 ? '🖥️ ' + z.slice(2) : z === 'uebersicht' ? '▦ Übersicht' : z === 'oben' ? '⬆ Einleitung' : '';
   }
 
   function aktivText(online, min) {
@@ -546,7 +595,7 @@
     document.querySelectorAll('[data-aktiv]').forEach(function (e) {
       var min = minutenSeit(e.getAttribute('data-aktiv'));
       e.textContent = aktivText(!!e.getAttribute('data-online'), min);
-      e.parentNode.classList.toggle('ruhig', !!e.getAttribute('data-online') && min !== null && min >= RUHIG_MIN);
+      e.closest('tr').classList.toggle('ruhig', !!e.getAttribute('data-online') && min !== null && min >= RUHIG_MIN);
     });
   }
 
@@ -582,13 +631,20 @@
     socket.on(ev, aktualisiere);
   });
   socket.on('schueler_offline', function (d) {
-    if (schueler[d.id]) { schueler[d.id].online = false; planeRender(); }
+    if (schueler[d.id]) { schueler[d.id].online = false; schueler[d.id].ort = null; planeRender(); }
+  });
+  socket.on('position', function (d) {
+    if (schueler[d.id]) { schueler[d.id].ort = { ziel: d.ziel, sichtbar: d.sichtbar }; planeRender(); }
   });
   socket.on('schueler_geloescht', function (d) { delete schueler[d.id]; planeRender(); });
   socket.on('alle_geloescht', function () { schueler = {}; ui = {}; render(); });
 
+  var gesichert = false;                     // in dieser Dashboard-Sitzung schon gesichert?
   document.getElementById('alle-loeschen').addEventListener('click', function () {
-    if (!confirm('Sitzung beenden? Alle Schüler:innen werden abgemeldet und alle Eingaben gelöscht.')) { return; }
+    var n = liste().length;
+    var frage = 'Sitzung beenden? Alle Schüler:innen werden abgemeldet und alle Eingaben gelöscht.';
+    if (n && !gesichert) { frage = '⚠ Die Ergebnisse wurden noch nicht gesichert („📥 Ergebnisse sichern“).\n\n' + frage; }
+    if (!confirm(frage)) { return; }
     fetch('/lehrer/alle-loeschen', { method: 'POST' });
   });
 
@@ -668,6 +724,88 @@
   });
   socket.on('ki_status', function (st) { KI = st; kiZeigen(); });
   kiZeigen();
+
+  // ---------- Ergebnisse sichern (IServ / ZIP) ----------
+  var ERG = null;
+  function ergMeldung(text, gut) {
+    var m = document.getElementById('erg-meldung');
+    m.textContent = text || '';
+    m.className = 'ki-meldung' + (text ? (gut ? ' gut' : ' schlecht') : '');
+  }
+  function ergZeigen() {
+    var p = document.getElementById('erg-pille'), i = document.getElementById('erg-iserv');
+    if (!ERG) { return; }
+    p.textContent = ERG.eingerichtet ? 'IServ: ' + ERG.host + ' › ' + ERG.pfad + (ERG.quelle === 'dashboard' ? ' (bis zum Neustart)' : '')
+                                     : 'IServ noch nicht eingerichtet';
+    p.className = 'ki-pille ' + (ERG.eingerichtet ? 'an' : 'aus');
+    i.disabled = !ERG.eingerichtet;
+    if (document.activeElement && document.activeElement.closest('#erg-zugang')) { return; }
+    document.getElementById('erg-url').value = ERG.url || '';
+    document.getElementById('erg-benutzer').value = ERG.benutzer || '';
+    document.getElementById('erg-pfad').value = ERG.pfad || '';
+    document.getElementById('erg-zugang-weg').disabled = ERG.quelle !== 'dashboard';
+  }
+  function ergLaden() {
+    return fetch('/lehrer/ergebnisse/status', { cache: 'no-store' }).then(function (r) { return r.json(); })
+      .then(function (d) { ERG = d; ergZeigen(); return d; });
+  }
+  function zugangAuf(auf) {
+    document.getElementById('erg-zugang').hidden = !auf;
+    document.getElementById('erg-zugang-knopf').setAttribute('aria-expanded', auf ? 'true' : 'false');
+  }
+  function ergPost(url, daten) {
+    return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(daten || {}) })
+      .then(function (r) { if (!r.ok) { throw new Error('http'); } return r.json(); });
+  }
+  document.getElementById('erg-knopf').addEventListener('click', function () {
+    var p = document.getElementById('erg-panel'), auf = p.hidden;
+    p.hidden = !auf;
+    document.getElementById('erg-knopf').setAttribute('aria-expanded', auf ? 'true' : 'false');
+    if (auf) { ergMeldung(''); ergLaden().then(function (d) { zugangAuf(!d.eingerichtet); }); }
+  });
+  document.getElementById('erg-zugang-knopf').addEventListener('click', function () {
+    zugangAuf(document.getElementById('erg-zugang').hidden);
+  });
+  document.getElementById('erg-zugang-speichern').addEventListener('click', function () {
+    var b = this;
+    b.disabled = true;
+    ergMeldung('Prüfe den Zugang zu IServ …', true);
+    ergPost('/lehrer/ergebnisse/zugang', {
+      url: document.getElementById('erg-url').value.trim(),
+      benutzer: document.getElementById('erg-benutzer').value.trim(),
+      passwort: document.getElementById('erg-passwort').value,
+      pfad: document.getElementById('erg-pfad').value.trim() || 'Files/Ergebnisse_AB'
+    }).then(function (res) {
+      if (res.ok) {
+        ERG = res.status; ergZeigen(); zugangAuf(false);
+        document.getElementById('erg-passwort').value = '';
+        ergMeldung('IServ-Zugang funktioniert. Jetzt „☁️ Auf IServ speichern“ antippen.', true);
+      } else { ergMeldung(res.fehler || 'Das hat nicht geklappt.', false); }
+    }).catch(function () { ergMeldung('Keine Antwort vom Server.', false); })
+      .then(function () { b.disabled = false; });
+  });
+  document.getElementById('erg-zugang-weg').addEventListener('click', function () {
+    ergPost('/lehrer/ergebnisse/zugang', { entfernen: true }).then(function (res) {
+      ERG = res.status; ergZeigen(); ergMeldung('Zugang entfernt.', true);
+    });
+  });
+  document.getElementById('erg-iserv').addEventListener('click', function () {
+    var b = this;
+    b.disabled = true;
+    ergMeldung('Erzeuge die Ergebnisbögen und lade sie auf IServ … (das kann einige Sekunden dauern)', true);
+    ergPost('/lehrer/ergebnisse/iserv').then(function (res) {
+      if (res.ok) {
+        gesichert = true;
+        ergMeldung('✓ Gespeichert und geprüft: ' + res.dateien + ' Dateien (' + res.personen + ' Schüler:innen) in IServ › ' +
+                   res.ordner.replace(/\//g, ' › ') + '. Du kannst die Sitzung jetzt beenden.', true);
+      } else { ergMeldung(res.fehler || 'Das Speichern hat nicht geklappt.', false); }
+    }).catch(function () { ergMeldung('Keine Antwort vom Server – bitte als ZIP herunterladen.', false); })
+      .then(function () { b.disabled = !(ERG && ERG.eingerichtet); });
+  });
+  document.getElementById('erg-zip').addEventListener('click', function () {
+    gesichert = true;
+    ergMeldung('Die ZIP-Datei wird heruntergeladen. Darin: 00_Uebersicht.html, Antworten.csv und je Person ein Ergebnisbogen.', true);
+  });
 
   render();
   setInterval(tick, 20000);

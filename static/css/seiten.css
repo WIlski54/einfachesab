@@ -230,3 +230,13 @@ body.tafel-klasse #tafel-panel { transform: translateX(-120vw); pointer-events: 
 #detail-rahmen { flex: 1; width: 100%; border: 0; background: #e2e8f0; }
 body.detail-offen { overflow: hidden; }
 .detail-wahl { font: inherit; padding: 6px 8px; border-radius: 8px; border: 0; background: #fff; color: #0f172a; }
+
+/* ---------- Ergebnisse sichern + Mitschauen im Dashboard ---------- */
+.erg-panel { border-color: #0f766e; }
+.knopf.klein.voll-farbe.erg-farbe { background: #0f766e; }
+a.knopf.klein { display: inline-flex; align-items: center; text-decoration: none; }
+.ki-zeile[hidden] { display: none; }
+a.m.hier { box-shadow: 0 0 0 3px #f59e0b; position: relative; }
+.legende i.m.hier { box-shadow: 0 0 0 2px #f59e0b; }
+.matrix td.sp-zeit .ort { display: block; font-size: 12px; color: #92400e; font-weight: 600; }
+.matrix td.sp-zeit .ort.weg { color: #b91c1c; }

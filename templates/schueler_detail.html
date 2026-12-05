@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{ info.pseudonym }} – {{ ab.titel }}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='css/ab.css', v=v) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/uebersicht.css', v=v) }}">
 </head>
 <body class="lehrer-ansicht">
 <script>if (window.top !== window.self) { document.body.classList.add('im-rahmen'); }  /* im Dashboard-Rahmen: „Zurück“ und „Tafel“ übernimmt das Dashboard */</script>
@@ -14,6 +15,8 @@
     <a href="{{ url_for('lehrer_dashboard') }}">← Übersicht</a>
     <span>{{ info.pseudonym }}</span>
     <span id="online-pille" class="pille">offline</span>
+    <button type="button" id="mitschauen" class="mitschau-knopf" aria-pressed="true" title="Ansicht läuft mit der Schülerin / dem Schüler mit">👁 Mitschauen</button>
+    <span id="mitschau-ort" class="mitschau-ort" role="status"></span>
   </div>
   <div class="rechts">
     <a href="{{ url_for('tafel_lehrer') }}" target="tafel">🖍️ Tafel</a>
@@ -37,20 +40,105 @@
   window.AB_LEHRER_EDIT = { schueler_id: {{ info.id|tojson }} };   // schaltet Kommentar- und Zeichen-Eingabe frei
   window.AB_BREITE = {{ breite|tojson }};                          // Blattbreite des Schülergeräts (px) oder null
   window.AB_NAME = {{ info.pseudonym|tojson }};
+  window.AB_MITSCHAUEN = true;                                     // Kachel-Übersicht auch hier, läuft mit (uebersicht.js)
   var SCHUELER_ID = {{ info.id|tojson }};
   var ONLINE = {{ info.online|tojson }};
 </script>
 <script src="{{ url_for('static', filename='js/ebene.js', v=v) }}"></script>
 <script src="{{ url_for('static', filename='js/ab.js', v=v) }}"></script>
+<script src="{{ url_for('static', filename='js/uebersicht.js', v=v) }}"></script>
 <script>
   var socket = io();
   AB.start(socket);
 
   var pille = document.getElementById('online-pille');
+  var istOnline = ONLINE;
   function zeigeOnline(on) {
+    istOnline = on;
     pille.textContent = on ? 'online' : 'offline';
     pille.className = 'pille' + (on ? ' online' : '');
+    if (!on) { zeigeOrt(null); }
   }
+
+  // ---------- Mitschauen: mit der Person mitlaufen ----------
+  // Die Person meldet (position_live), welche Aufgabe offen ist, wie weit sie darin gescrollt hat und in
+  // welchem Feld der Cursor steht. Solange „Mitschauen“ an ist, zeigt diese Ansicht genau diese Stelle.
+  // Eigenes Scrollen, Kachel-Tippen oder Schreiben eines Kommentars pausiert das Mitlaufen.
+  var knopfM = document.getElementById('mitschauen'), ortEl = document.getElementById('mitschau-ort');
+  var folgen = !/^#aufgabe-\d+$/.test(location.hash || ''), letzte = null, fokusEl = null, tippTimer = null;
+  function setzeFolgen(an) {
+    folgen = an;
+    knopfM.classList.toggle('an', an);
+    knopfM.setAttribute('aria-pressed', an ? 'true' : 'false');
+    knopfM.textContent = an ? '👁 Mitschauen' : '▶ Wieder mitschauen';
+    if (an && letzte) { folge(letzte, true); }
+  }
+  knopfM.addEventListener('click', function () { setzeFolgen(!folgen); });
+  function pausieren() { if (folgen) { setzeFolgen(false); } }
+  window.addEventListener('ue-manuell', pausieren);
+  window.addEventListener('wheel', pausieren, { passive: true });
+  window.addEventListener('touchmove', pausieren, { passive: true });
+  document.addEventListener('keydown', function (e) {
+    if (/^(PageUp|PageDown|ArrowUp|ArrowDown|Home|End| )$/.test(e.key) && !/INPUT|TEXTAREA|SELECT/.test(e.target.tagName)) { pausieren(); }
+  });
+  document.addEventListener('focusin', function (e) {         // Kommentar schreiben: nicht wegspringen
+    if (/INPUT|TEXTAREA/.test(e.target.tagName) && !e.target.hasAttribute('data-feld')) { pausieren(); }
+  });
+
+  function ortText(p) {
+    if (!p) { return ''; }
+    if (!p.sichtbar) { return '💤 nicht im AB (andere App oder Bildschirm aus)'; }
+    var z = p.ziel || '';
+    var t = /^a\d+$/.test(z) ? '📍 Aufgabe ' + z.slice(1)
+          : z.indexOf('k:') === 0 ? '📍 ' + z.slice(2)
+          : z.indexOf('x:') === 0 ? '🖥️ ' + z.slice(2)
+          : z === 'uebersicht' ? '▦ schaut auf die Aufgaben-Übersicht'
+          : z === 'oben' ? '⬆ ganz oben (Einleitung / Film)' : '';
+    if (p.feld) { t += ' · ✎ Feld ' + p.feld.replace(/^a\d+\.[fw]/, ''); }
+    return t;
+  }
+  function zeigeOrt(p) {
+    ortEl.textContent = istOnline ? ortText(p) : '';
+    ortEl.classList.toggle('weg', !!(p && !p.sichtbar));
+  }
+  function markiereFeld(id) {
+    var el = id && AB.feldEl ? AB.feldEl(id) : null;
+    if (el === fokusEl) { return; }
+    if (fokusEl) { fokusEl.classList.remove('mitschau-fokus'); }
+    fokusEl = el;
+    if (el) { el.classList.add('mitschau-fokus'); }
+  }
+  function folge(p, sofort) {
+    if (!p.sichtbar) { return; }
+    var z = p.ziel || '', ziel = null;
+    if (window.UE) {
+      window.UE.hier(z);
+      var j = window.UE.index(z);
+      if (j >= 0) {
+        if (window.UE.aktiv() !== j) { window.UE.zeige(j, false); sofort = true; }
+        ziel = window.UE.el(j);
+      } else if (z === 'uebersicht') { ziel = window.UE.ueb; }
+    } else if (/^a\d+$/.test(z)) {
+      ziel = document.querySelector('.aufgabe[data-aufgabe="' + z.slice(1) + '"]');
+    }
+    var y;
+    if (z === 'oben' || (!ziel && z.indexOf('x:') === 0)) { y = 0; }
+    else if (!ziel) { return; }
+    else {
+      var r = ziel.getBoundingClientRect();
+      y = window.pageYOffset + r.top - AB.obenKante() + (z === 'uebersicht' ? -10 : Math.max(0, p.scroll) * r.height);
+    }
+    window.scrollTo({ top: Math.max(0, y), behavior: sofort ? 'auto' : 'smooth' });
+  }
+  socket.on('position_live', function (p) {
+    if (p.schueler_id !== SCHUELER_ID) { return; }
+    letzte = p;
+    zeigeOrt(p);
+    markiereFeld(p.feld);
+    if (window.UE) { window.UE.hier(p.sichtbar ? p.ziel : ''); }
+    if (folgen) { folge(p, false); }
+  });
+  setzeFolgen(folgen);
   zeigeOnline(ONLINE);
 
   // Unter dem Vorstellen-Feld: Angebot ablehnen (Annehmen geschieht an der Tafel)
@@ -81,7 +169,11 @@
 
   // Feldinhalte kommen nur über watch_<id>, Übersichtsdaten nur über lehrer_room
   socket.on('antwort_live', function (d) {
-    if (d.schueler_id === SCHUELER_ID) { AB.live(d.feld, d.wert); }
+    if (d.schueler_id !== SCHUELER_ID) { return; }
+    AB.live(d.feld, d.wert);
+    ortEl.classList.add('tippt');                                // „schreibt gerade“ kurz hervorheben
+    clearTimeout(tippTimer);
+    tippTimer = setTimeout(function () { ortEl.classList.remove('tippt'); }, 2500);
   });
   socket.on('vorstellen_update', function (i) {
     if (i.id === SCHUELER_ID) { AB.setzeVorstellenListe(i.vorstellen); }

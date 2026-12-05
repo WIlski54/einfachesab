@@ -678,6 +678,74 @@
     }
   }
 
+  // ---------- Mitschauen: melden, wo man gerade ist (nur Schüleransicht) ----------
+  // ziel: a3 (Aufgabe 3) · k:Labor (Zusatz-Kachel) · x:Film (sichtbares Element mit data-mitschau="Film")
+  //       · uebersicht (Kacheln) · oben (Einleitung/Film vor den Aufgaben)
+  // scroll: wie weit die Aufgabe unter der oberen Leiste schon „durchgescrollt“ ist (0 = Anfang, 1 = Ende)
+  function obenKante() {                                // gleiche Rechnung wie uebersicht.js beim Aufgabenwechsel
+    var l = document.querySelector('.leiste'), n = document.querySelector('.ue-navi');
+    return (l ? l.offsetHeight : 0) + (n ? n.offsetHeight + 14 : 0);
+  }
+  function ortJetzt() {
+    var vh = window.innerHeight || 1, vw = window.innerWidth || 1, x = null;
+    document.querySelectorAll('[data-mitschau]').forEach(function (e) {
+      if (x || !e.getClientRects().length) { return; }
+      var r = e.getBoundingClientRect();
+      var sichtbar = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0)) * Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+      if (sichtbar > 0.45 * vh * vw) { x = e; }
+    });
+    if (x) { return { ziel: 'x:' + (x.getAttribute('data-mitschau') || 'Inhalt').slice(0, 40), scroll: 0 }; }
+    var oben = obenKante(), el = null;
+    var panel = document.querySelector('.ue-panel:not([hidden])');
+    if (panel) {
+      el = panel.querySelector('section.aufgabe[data-aufgabe]') || panel.querySelector('[data-kachel]');
+    } else {                                            // ohne Übersicht: die Aufgabe auf Lesehöhe
+      var linie = oben + (vh - oben) * 0.3;
+      document.querySelectorAll('section.aufgabe[data-aufgabe], [data-kachel]').forEach(function (e) {
+        var r = e.getBoundingClientRect();
+        if (r.top <= linie && r.bottom >= linie) { el = e; }
+      });
+    }
+    if (!el) { return { ziel: 'oben', scroll: 0 }; }
+    var r = el.getBoundingClientRect();
+    if (r.top > vh * 0.7) {                             // die Aufgabe liegt noch weiter unten
+      var ueb = document.querySelector('.ue-ueb'), u = ueb && ueb.getBoundingClientRect();
+      return { ziel: u && u.bottom > 0 && u.top < vh * 0.7 ? 'uebersicht' : 'oben', scroll: 0 };
+    }
+    var ziel = el.hasAttribute('data-aufgabe') ? 'a' + el.getAttribute('data-aufgabe')
+             : 'k:' + (el.getAttribute('data-kachel') || 'Station').slice(0, 40);
+    return { ziel: ziel, scroll: r.height > 0 ? (oben - r.top) / r.height : 0 };
+  }
+  var letzteMeldung = '', meldeTimer = null;
+  function positionSenden() {
+    meldeTimer = null;
+    if (!socket || !socket.connected) { return; }
+    var o = ortJetzt(), a = document.activeElement;
+    o.scroll = Math.round(Math.max(-1, Math.min(2, o.scroll)) * 1000) / 1000;
+    o.feld = (a && a.getAttribute && a.getAttribute('data-feld')) || '';
+    o.sichtbar = document.visibilityState !== 'hidden';
+    var s = JSON.stringify(o);
+    if (s === letzteMeldung) { return; }
+    letzteMeldung = s;
+    socket.emit('position', o);
+  }
+  function meldePosition() { if (!meldeTimer) { meldeTimer = setTimeout(positionSenden, 250); } }
+  function mitschauenStarten() {
+    window.addEventListener('scroll', meldePosition, { passive: true });
+    window.addEventListener('resize', meldePosition);
+    document.addEventListener('focusin', meldePosition);
+    document.addEventListener('focusout', meldePosition);
+    document.addEventListener('click', function () { meldePosition(); setTimeout(meldePosition, 700); });
+    document.addEventListener('fullscreenchange', meldePosition);
+    document.addEventListener('webkitfullscreenchange', meldePosition);
+    document.addEventListener('visibilitychange', function () {
+      if (meldeTimer) { clearTimeout(meldeTimer); }
+      positionSenden();                                 // sofort: beim Wechsel in eine andere App ist sonst keine Zeit mehr
+    });
+    socket.on('connect', function () { letzteMeldung = ''; setTimeout(positionSenden, 300); });
+    setInterval(meldePosition, 4000);                   // z. B. Overlay per Tastatur geschlossen
+  }
+
   // Lehrer-Ansicht: ein Feld wurde live geändert
   function live(id, wert) {
     var f = felder[id];
@@ -756,6 +824,7 @@
         ersterConnect = false;
       });
       socket.on('disconnect', zeigeStatus);
+      mitschauenStarten();
       socket.on('sitzung_beendet', function () {
         alert('Die Sitzung wurde von Deiner Lehrkraft beendet.');
         location.href = '/login';
@@ -764,5 +833,6 @@
     }
   }
 
-  window.AB = { start: start, live: live, setzeVorstellenListe: setzeVorstellenListe, setzeHilfeListe: setzeHilfeListe };
+  window.AB = { start: start, live: live, setzeVorstellenListe: setzeVorstellenListe, setzeHilfeListe: setzeHilfeListe,
+               feldEl: function (id) { return felder[id] ? felder[id].el : null; }, obenKante: obenKante };
 })();

@@ -13,12 +13,14 @@ import hashlib
 import hmac
 import secrets
 import base64
+import io
 import datetime
 import math
 import html
 import time
 import urllib.request
 import urllib.error
+from urllib.parse import urlsplit
 from contextlib import contextmanager
 from functools import wraps
 from zoneinfo import ZoneInfo
@@ -26,9 +28,10 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 
 from tafel.tuersteher import Abgelehnt
+import ergebnisse as erg
 from tafel_anbindung import TAFEL_SCHEMA, TAFEL_TABELLEN, einbinden as tafel_einbinden
 from flask import (Flask, render_template, request, jsonify, session,
-                   redirect, url_for)
+                   redirect, url_for, send_file)
 from flask_socketio import SocketIO, emit, join_room
 
 load_dotenv()
@@ -141,6 +144,7 @@ def init_db():
 
 
 breiten = {}         # schueler_id -> Breite des Blatts auf dem Gerät (px), für die Lehrer-Ansicht
+positionen = {}      # schueler_id -> wo die Person gerade im AB ist (nur Arbeitsspeicher, für „Mitschauen“)
 
 
 tafel_server = None   # wird weiter unten (nach den Hilfsfunktionen) eingehängt
@@ -159,6 +163,7 @@ def tafel_leeren():
 def clear_all_data():
     """DSGVO: alle Sitzungsdaten löschen (inklusive Tafel)."""
     breiten.clear()
+    positionen.clear()
     with db_conn() as db:
         for tabelle in ('antworten', 'annotationen', 'hilfe', 'ki_verlauf', 'schueler'):
             db.execute(f'DELETE FROM {tabelle}')
@@ -235,6 +240,9 @@ def schueler_info(sid):
         'bearbeitet': len(bearbeitet),
         'bearbeitet_nrs': sorted(bearbeitet, key=int),     # Aufgaben, in denen etwas steht
         'anzahl_aufgaben': ANZAHL_AUFGABEN,
+        # Wo ist die Person gerade? (nur solange online; ziel: a3 | k:Labor | x:Film | uebersicht | oben)
+        'ort': ({k: positionen[sid][k] for k in ('ziel', 'sichtbar')}
+                if sid in online and sid in positionen else None),
         # Angebote „Möchte ich vorstellen“ (liegen an der Tafel; Lehrkraft nimmt sie dort an)
         'vorstellen': [{'nr': nr, 'status': 'angemeldet'} for nr in vorstellen_nummern(sid)],
         # status: offen | kommentiert | ki | unterwegs
@@ -429,6 +437,108 @@ def lehrer_alle_loeschen():
     return jsonify({'ok': True})
 
 
+# ── Ergebnisse sichern (ZIP oder IServ) ─────────────────────────────────────
+# Ein Knopf im Dashboard erzeugt Ergebnisbögen (HTML), Klassenübersicht und CSV – nur im Arbeitsspeicher –
+# und lädt sie in einen neuen Ordner auf IServ (WebDAV) oder bietet sie als ZIP an. Der IServ-Zugang kommt
+# aus der Umgebung (ISERV_WEBDAV_URL, ISERV_WEBDAV_USERNAME, ISERV_WEBDAV_PASSWORD, ISERV_ERGEBNIS_PATH)
+# oder wird im Dashboard eingegeben; dann liegt er nur im Arbeitsspeicher und ist nach einem Neustart weg.
+ISERV_ZUGANG = {
+    'url': os.environ.get('ISERV_WEBDAV_URL', '').strip(),
+    'benutzer': os.environ.get('ISERV_WEBDAV_USERNAME', '').strip(),
+    'passwort': os.environ.get('ISERV_WEBDAV_PASSWORD', ''),
+    'pfad': os.environ.get('ISERV_ERGEBNIS_PATH', '').strip() or 'Files/Ergebnisse_AB',
+    'quelle': 'server' if os.environ.get('ISERV_WEBDAV_URL') and os.environ.get('ISERV_WEBDAV_PASSWORD') else None,
+}
+
+
+def iserv_status():
+    z = ISERV_ZUGANG
+    da = bool(z['url'] and z['benutzer'] and z['passwort'])
+    host = ''
+    if z['url']:
+        try:
+            host = urlsplit(z['url']).hostname or ''
+        except ValueError:
+            host = ''
+    return {'eingerichtet': da, 'quelle': z['quelle'] if da else None, 'url': z['url'], 'host': host,
+            'benutzer': z['benutzer'], 'pfad': z['pfad']}           # nie das Passwort
+
+
+def ergebnis_dateien():
+    blatt = render_template('ab_blatt.html', **ab_kontext('', ''))
+    with open(os.path.join(BASE_DIR, 'static', 'css', 'ab.css'), encoding='utf-8') as f:
+        ab_css = f.read()
+    personen = []
+    with db_conn() as db:
+        leute = db.execute('SELECT id, pseudonym, klasse, last_active FROM schueler').fetchall()
+    for s in leute:
+        werte, _ = lade_werte(s['id'])
+        kommentare = [{'aufgabe': a['aufgabe'], 'text': (a['daten'] or {}).get('text', '')}
+                      for a in lade_annotationen(s['id']) if a['typ'] == 'kommentar']
+        personen.append({'pseudonym': s['pseudonym'], 'klasse': s['klasse'], 'last_active': s['last_active'],
+                         'werte': werte, 'kommentare': kommentare})
+    jetzt_dt = datetime.datetime.now(TZ)
+    dateien = erg.baue_dateien(AB_META, blatt, personen, ab_css, os.path.join(BASE_DIR, 'static'), jetzt_dt)
+    ordner = erg.dateiname(f"{AB_META.get('titel', 'AB')}_{jetzt_dt:%Y-%m-%d_%H-%M}", '')
+    return dateien, ordner, len(personen)
+
+
+@app.route('/lehrer/ergebnisse/status')
+@lehrer_required
+def lehrer_ergebnisse_status():
+    with db_conn() as db:
+        n = db.execute('SELECT COUNT(*) AS n FROM schueler').fetchone()['n']
+    return jsonify(dict(iserv_status(), personen=n))
+
+
+@app.route('/lehrer/ergebnisse.zip')
+@lehrer_required
+def lehrer_ergebnisse_zip():
+    dateien, ordner, _ = ergebnis_dateien()
+    puffer = io.BytesIO(erg.als_zip(dateien))
+    antwort = send_file(puffer, mimetype='application/zip', as_attachment=True, download_name=ordner + '.zip')
+    antwort.headers['Cache-Control'] = 'no-store'
+    return antwort
+
+
+@app.route('/lehrer/ergebnisse/zugang', methods=['POST'])
+@lehrer_required
+def lehrer_ergebnisse_zugang():
+    """IServ-Zugang aus dem Dashboard: prüfen (PROPFIND) und nur im Arbeitsspeicher ablegen – oder entfernen."""
+    d = request.get_json(silent=True) or {}
+    if d.get('entfernen') is True:
+        ISERV_ZUGANG.update({'passwort': '', 'quelle': None})
+        return jsonify({'ok': True, 'status': iserv_status()})
+    werte = {k: d.get(k) for k in ('url', 'benutzer', 'passwort', 'pfad')}
+    if not all(isinstance(v, str) for v in werte.values()):
+        return jsonify({'ok': False, 'fehler': 'Bitte alle Felder ausfüllen.'})
+    if not werte['passwort'] and ISERV_ZUGANG['passwort'] and werte['benutzer'].strip() == ISERV_ZUGANG['benutzer']:
+        werte['passwort'] = ISERV_ZUGANG['passwort']               # nur Ordner/Adresse geändert
+    try:
+        konto = erg.IServ(werte['url'], werte['benutzer'].strip(), werte['passwort'], werte['pfad'], timeout=15)
+        konto.test()
+    except erg.IServFehler as e:
+        return jsonify({'ok': False, 'fehler': str(e)})
+    ISERV_ZUGANG.update({'url': konto.url, 'benutzer': werte['benutzer'].strip(), 'passwort': werte['passwort'],
+                         'pfad': konto.pfad, 'quelle': 'dashboard'})
+    return jsonify({'ok': True, 'status': iserv_status()})
+
+
+@app.route('/lehrer/ergebnisse/iserv', methods=['POST'])
+@lehrer_required
+def lehrer_ergebnisse_iserv():
+    z = ISERV_ZUGANG
+    if not (z['url'] and z['benutzer'] and z['passwort']):
+        return jsonify({'ok': False, 'fehler': 'IServ ist noch nicht eingerichtet.'})
+    dateien, ordner, n = ergebnis_dateien()
+    try:
+        konto = erg.IServ(z['url'], z['benutzer'], z['passwort'], z['pfad'])
+        ergebnis = konto.hochladen(ordner, dateien)
+    except erg.IServFehler as e:
+        return jsonify({'ok': False, 'fehler': str(e)})
+    return jsonify(dict(ergebnis, ok=True, personen=n, host=iserv_status()['host']))
+
+
 # ── Automatisches Löschen ───────────────────────────────────────────────────
 # Zusätzlich zu "beim Start", "Sitzung beenden" und "Daten löschen" (pro Person): Wer länger als
 # AUTO_LOESCHEN_STUNDEN nichts mehr getan hat, wird samt aller Daten gelöscht. 0 = aus.
@@ -446,6 +556,7 @@ def schueler_entfernen(sid):
     socketio.emit('schueler_geloescht', {'id': sid}, to='lehrer_room')
     socketio.emit('sitzung_beendet', {}, to=f'schueler_{sid}')
     online.pop(sid, None)
+    positionen.pop(sid, None)
     ki_letzte.pop(sid, None)
     _vorstellen_zuletzt.pop(sid, None)
 
@@ -975,6 +1086,39 @@ def on_watch_schueler(data):
     sid = data.get('schueler_id')
     if isinstance(sid, str) and sid:
         join_room(f'watch_{sid}')
+        if sid in positionen and sid in online:          # sofort zeigen, wo die Person gerade ist
+            emit('position_live', dict(positionen[sid], schueler_id=sid))
+
+
+# ── Mitschauen: Wo ist die Schülerin / der Schüler gerade im AB? ───────────
+# Das Schülergerät meldet (gedrosselt) die offene Aufgabe, die Scroll-Stelle darin, das Feld mit dem
+# Cursor und ob das AB gerade im Vordergrund ist. Die Detailansicht der Lehrkraft läuft damit mit;
+# das Dashboard zeigt in der Matrix, wo jemand gerade ist. Nichts davon wird gespeichert.
+ZIEL_RE = re.compile(r'^(a\d{1,2}|k:[^<>]{1,40}|x:[^<>]{1,40}|uebersicht|oben)$')
+
+
+@socketio.on('position')
+def on_position(data):
+    sid = aktive_sid()
+    if not sid or not isinstance(data, dict):
+        return
+    ziel = data.get('ziel')
+    if not isinstance(ziel, str) or not ZIEL_RE.match(ziel):
+        ziel = None
+    try:
+        scroll = max(-1.0, min(2.0, float(data.get('scroll', 0))))
+    except (TypeError, ValueError):
+        scroll = 0.0
+    feld = data.get('feld')
+    if not isinstance(feld, str) or not FELD_RE.match(feld):
+        feld = ''
+    p = {'ziel': ziel, 'scroll': round(scroll, 3), 'feld': feld,
+         'sichtbar': data.get('sichtbar') is not False, 'zeit': jetzt()}
+    alt = positionen.get(sid)
+    positionen[sid] = p
+    socketio.emit('position_live', dict(p, schueler_id=sid), to=f'watch_{sid}')
+    if not alt or alt['ziel'] != p['ziel'] or alt['sichtbar'] != p['sichtbar']:
+        socketio.emit('position', {'id': sid, 'ziel': p['ziel'], 'sichtbar': p['sichtbar']}, to='lehrer_room')
 
 
 @socketio.on('disconnect')
@@ -987,6 +1131,7 @@ def on_disconnect(*args):
         conns.discard(request.sid)
         if not conns:
             online.pop(sid, None)
+            positionen.pop(sid, None)
             socketio.emit('schueler_offline', {'id': sid}, to='lehrer_room')
 
 

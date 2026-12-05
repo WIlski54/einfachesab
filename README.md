@@ -66,6 +66,36 @@ immer nur **eine** Aufgabe (`static/js/uebersicht.js` + `static/css/uebersicht.c
   richtige Aufgabe.
 - iPad: Tippflächen ≥ 44 px, Ankreuzzellen ganz antippbar, kein Hover-„Hängen“.
 
+## Mitschauen (Lehreransicht live)
+
+Ein Klick auf einen Namen im Dashboard öffnet die Detailansicht. Sie **läuft mit der Person mit** („👁 Mitschauen“):
+gleiche Aufgabe, gleiche Scroll-Stelle, das Feld mit dem Cursor ist orange umrandet, Eingaben erscheinen sofort.
+Oben steht, wo die Person gerade ist (📍 Aufgabe 3 · ✎ Feld 2 · schreibt …, 🖥️ Modell-Labor, ⬆ Einleitung,
+💤 nicht im AB = andere App oder Bildschirm aus). Die Kacheln zeigen den Fortschritt dieser Person, 📍 markiert ihre Aufgabe.
+Eigenes Scrollen, eine Kachel antippen oder einen Kommentar schreiben pausiert das Mitlaufen („▶ Wieder mitschauen“).
+Auch die Matrix im Dashboard zeigt, wo jemand gerade ist (oranger Rahmen + Hinweis unter „Aktiv“).
+
+- Das Schülergerät meldet gedrosselt (`position` in `static/js/ab.js`): offene Aufgabe/Kachel, Scroll-Anteil, Feld,
+  Vordergrund ja/nein. Der Server hält nur den letzten Stand im Arbeitsspeicher (`positionen`), nichts wird gespeichert.
+- Vollbild-Inhalte (Film, Labor …) mit `data-mitschau="Name"` kennzeichnen – dann steht dort „🖥️ Name“.
+
+## Ergebnisse sichern (IServ oder ZIP)
+
+„📥 Ergebnisse sichern“ im Dashboard erzeugt auf Knopfdruck (`ergebnisse.py`):
+- je Person einen **Ergebnisbogen** (HTML, sieht aus wie das AB, Eingaben in Handschrift-Optik, Schalenmodell gezeichnet,
+  Kommentare der Lehrkraft unter der Aufgabe; druckbar),
+- `00_Uebersicht.html` (Klassenübersicht: je Aufgabe ausgefüllte Felder, grün/gelb) und `Antworten.csv` (Excel-tauglich).
+
+**☁️ Auf IServ speichern** legt im Zielordner einen neuen Unterordner `Titel_Datum_Uhrzeit` an, lädt alle Dateien per
+WebDAV hoch und prüft danach Namen und Größen. **⬇ Als ZIP herunterladen** geht immer, auch ohne IServ.
+Die Dateien entstehen nur im Arbeitsspeicher – auf dem Server bleibt nichts liegen. „Sitzung beenden“ warnt, wenn noch
+nicht gesichert wurde.
+
+IServ-Zugang: entweder als Umgebungsvariablen (`ISERV_WEBDAV_URL` = `https://<iserv-adresse>/webdav`,
+`ISERV_WEBDAV_USERNAME`, `ISERV_WEBDAV_PASSWORD`, optional `ISERV_ERGEBNIS_PATH`, Standard `Files/Ergebnisse_AB`)
+oder im Dashboard unter „IServ-Zugang …“ (wird geprüft und liegt nur im Arbeitsspeicher, nach einem Neustart weg).
+Nur `https://` (Ausnahme für Tests: `http://localhost`).
+
 ## Datenmodell
 
 - `antworten(schueler_id, feld, wert)` – aktueller Stand jedes Feldes
@@ -205,7 +235,7 @@ Umgebungsvariablen: `LEHRER_PASSWORD`, `SECRET_KEY` (fest setzen, sonst sind nac
 
 ## Stand
 
-1. Login, AB-Layout ✔  2. Antworten live im Dashboard ✔  3. Vorstellen ✔ (jetzt über die digitale Tafel)  4. Lehrerkommentare ✔  4b. Hilfe-Knopf + neues Dashboard ✔  5. Zeichnen, Stempel, Bilder ✔  6. KI-Lernhilfe (zuschaltbar) ✔  7. Aufgaben-Übersicht mit Kacheln ✔
+1. Login, AB-Layout ✔  2. Antworten live im Dashboard ✔  3. Vorstellen ✔ (jetzt über die digitale Tafel)  4. Lehrerkommentare ✔  4b. Hilfe-Knopf + neues Dashboard ✔  5. Zeichnen, Stempel, Bilder ✔  6. KI-Lernhilfe (zuschaltbar) ✔  7. Aufgaben-Übersicht mit Kacheln ✔  8. Mitschauen live ✔  9. Ergebnisse sichern (IServ/ZIP) ✔
 
 ## Offen
 
