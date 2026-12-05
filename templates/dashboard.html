@@ -745,8 +745,19 @@
     document.getElementById('erg-pfad').value = ERG.pfad || '';
     document.getElementById('erg-zugang-weg').disabled = ERG.quelle !== 'dashboard';
   }
+  // Lehrer-Sitzung weg (z. B. weil sich im selben Browser jemand als Schüler:in angemeldet hat – das leert die
+  // Sitzung absichtlich): der Server leitet dann zur Anmeldung um. Das klar sagen statt „keine Antwort“.
+  var ABGEMELDET = 'Du bist als Lehrkraft nicht mehr angemeldet – meist, weil sich in diesem Browser jemand als ' +
+    'Schüler:in angemeldet hat. Bitte neu anmelden (Seite neu laden). Die Schülerdaten und der IServ-Zugang bleiben erhalten. ' +
+    'Tipp zum Testen: Schüler:innen in einem privaten Fenster oder anderen Browser anmelden.';
+  function pruefe(r) {
+    if (r.status === 401 || (r.redirected && /\/lehrer\/login/.test(r.url))) { throw new Error('abgemeldet'); }
+    if (!r.ok) { throw new Error('http'); }
+    return r.json();
+  }
+  function ergFehler(e, sonst) { ergMeldung(e && e.message === 'abgemeldet' ? ABGEMELDET : sonst, false); }
   function ergLaden() {
-    return fetch('/lehrer/ergebnisse/status', { cache: 'no-store' }).then(function (r) { return r.json(); })
+    return fetch('/lehrer/ergebnisse/status', { cache: 'no-store' }).then(pruefe)
       .then(function (d) { ERG = d; ergZeigen(); return d; });
   }
   function zugangAuf(auf) {
@@ -755,13 +766,13 @@
   }
   function ergPost(url, daten) {
     return fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(daten || {}) })
-      .then(function (r) { if (!r.ok) { throw new Error('http'); } return r.json(); });
+      .then(pruefe);
   }
   document.getElementById('erg-knopf').addEventListener('click', function () {
     var p = document.getElementById('erg-panel'), auf = p.hidden;
     p.hidden = !auf;
     document.getElementById('erg-knopf').setAttribute('aria-expanded', auf ? 'true' : 'false');
-    if (auf) { ergMeldung(''); ergLaden().then(function (d) { zugangAuf(!d.eingerichtet); }); }
+    if (auf) { ergMeldung(''); ergLaden().then(function (d) { zugangAuf(!d.eingerichtet); }, function (e) { ergFehler(e, 'Keine Antwort vom Server.'); }); }
   });
   document.getElementById('erg-zugang-knopf').addEventListener('click', function () {
     zugangAuf(document.getElementById('erg-zugang').hidden);
@@ -781,7 +792,7 @@
         document.getElementById('erg-passwort').value = '';
         ergMeldung('IServ-Zugang funktioniert. Jetzt „☁️ Auf IServ speichern“ antippen.', true);
       } else { ergMeldung(res.fehler || 'Das hat nicht geklappt.', false); }
-    }).catch(function () { ergMeldung('Keine Antwort vom Server.', false); })
+    }).catch(function (e) { ergFehler(e, 'Keine Antwort vom Server.'); })
       .then(function () { b.disabled = false; });
   });
   document.getElementById('erg-zugang-weg').addEventListener('click', function () {
@@ -799,12 +810,17 @@
         ergMeldung('✓ Gespeichert und geprüft: ' + res.dateien + ' Dateien (' + res.personen + ' Schüler:innen) in IServ › ' +
                    res.ordner.replace(/\//g, ' › ') + '. Du kannst die Sitzung jetzt beenden.', true);
       } else { ergMeldung(res.fehler || 'Das Speichern hat nicht geklappt.', false); }
-    }).catch(function () { ergMeldung('Keine Antwort vom Server – bitte als ZIP herunterladen.', false); })
+    }).catch(function (e) { ergFehler(e, 'Keine Antwort vom Server – bitte als ZIP herunterladen.'); })
       .then(function () { b.disabled = !(ERG && ERG.eingerichtet); });
   });
-  document.getElementById('erg-zip').addEventListener('click', function () {
-    gesichert = true;
-    ergMeldung('Die ZIP-Datei wird heruntergeladen. Darin: 00_Uebersicht.html, Antworten.csv und je Person ein Ergebnisbogen.', true);
+  document.getElementById('erg-zip').addEventListener('click', function (ev) {
+    var href = this.href;
+    ev.preventDefault();                                   // erst prüfen, ob die Lehrer-Sitzung noch besteht
+    ergLaden().then(function () {
+      gesichert = true;
+      ergMeldung('Die ZIP-Datei wird heruntergeladen. Darin: 00_Uebersicht.html, Antworten.csv und je Person ein Ergebnisbogen.', true);
+      location.href = href;
+    }, function (e) { ergFehler(e, 'Keine Antwort vom Server.'); });
   });
 
   render();
